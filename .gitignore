@@ -31,6 +31,7 @@ frida-server-*
 *.tar.gz
 
 # Local test-application folders (do not ship sample binaries)
+/examples/local/
 Test_Aplication/
 Test_Applications/
 

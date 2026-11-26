@@ -5,7 +5,7 @@
 | 0 | Engine registry, CLI, Desktop and packaging definitions assessed. |
 | 0.5 | Windows Python 3.12 environment stabilized with PyQt6 6.8.1 and Qt 6.8.2. |
 | 1 | Root-level MobiQube project initialized, including the two Windows test corrections. The package, CLI, Desktop, MCP, workspace settings, logs, reports, application icon and packaging definitions use the MobiQube identity. |
-| 2 | Android project detection and source rules are pending. |
+| 2 | CLI project and APK detection, initial source checks, and versioned JSON reporting with stable finding IDs and OWASP references implemented. Desktop integration and validation on a real Android project are pending. |
 
 The local `.venv` is excluded from Git.
 

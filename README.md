@@ -76,6 +76,23 @@ mobiqube preflight
 mobiqube preflight findings
 ```
 
+Identify a source project or APK before choosing an analysis engine.
+
+```bash
+mobiqube project detect ./android-project
+mobiqube project detect ./app.apk
+```
+
+Detection returns JSON with the input path, kind, observed Android source languages and evidence paths. React Native is identified from a `react-native` dependency in the root `package.json`. Native Android detection uses conventional manifests and Kotlin or Java files in the corresponding module's source tree. APK detection checks for a ZIP containing the Android manifest. Detection runs locally without executing Gradle or starting an analysis.
+
+```bash
+mobiqube project scan ./android-project
+```
+
+The local source scan reports explicit `android:debuggable="true"` in root, main and release manifests, and cleartext HTTP literals in Kotlin, Java and React Native source files. Each result includes a rule ID, path, line and remediation. HTTP literals are potential findings. The scan skips known loopback and emulator host aliases and does not resolve Gradle variants, interpolated URLs or runtime traffic. The JSON also lists unreadable files and manifests it could not parse.
+
+The versioned JSON report includes summary counts and `rules` with coverage and OWASP references. Coverage states are `executed`, `partial`, `skipped` and `not_applicable`. Each `finding_id` follows the rule, relative path and matched signal, so line changes and moving the root directory preserve it. Renaming a scanned file or changing the matched content can change its ID. The OWASP links describe related checks and controls. Verifying compliance requires additional evidence.
+
 ## Desktop app
 
 A cross-platform PyQt6 GUI over the same engines:

@@ -78,6 +78,7 @@ def _load_builtins() -> None:
         hooks,
         iot,
         network,
+        project,
         proxy,
         runtime,
         sast,

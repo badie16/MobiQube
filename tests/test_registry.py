@@ -7,11 +7,13 @@ from mobiqube.engines.base import Engine
 from mobiqube.exceptions import ConfigurationError
 from mobiqube.registry import all_engines, engine_names, get_engine
 
-EXPECTED = {"sast", "dast", "hooks", "runtime", "proxy", "network", "iot", "sim"}
+EXPECTED = {"sast", "dast", "hooks", "runtime", "proxy", "network", "project", "sim"}
 
 
 def test_all_builtin_engines_registered():
-    assert EXPECTED.issubset(set(engine_names()))
+    names = set(engine_names())
+    assert EXPECTED.issubset(names)
+    assert "iot" not in names
 
 
 def test_get_engine_returns_instance(tmp_path):

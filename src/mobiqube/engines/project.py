@@ -14,13 +14,17 @@ from .base import Engine, action
 from .project_checks import (
     DEBUGGABLE_RULE,
     HTTP_RULE,
+    LOG_RULE,
     RULE_REFERENCES,
     check_manifest,
+    check_sensitive_logs,
     check_source,
 )
+from .project_compare import compare_reports
 
 _EXCLUDED_DIRS = {".git", ".gradle", ".idea", ".venv", "build", "node_modules", "vendor"}
 _LANGUAGES = {".kt": "kotlin", ".java": "java"}
+_REACT_NATIVE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx"}
 
 
 def _react_native_evidence(root: Path) -> list[str]:
@@ -134,12 +138,13 @@ class ProjectEngine(Engine):
         root = Path(str(detection["path"]))
         extensions = set(_LANGUAGES)
         if kind == "react_native":
-            extensions.update({".js", ".jsx", ".ts", ".tsx"})
+            extensions.update(_REACT_NATIVE_EXTENSIONS)
         findings = []
         skipped_files = []
         checked: Counter[str] = Counter()
         skipped: Counter[str] = Counter()
         found: Counter[str] = Counter()
+        checked_paths: set[Path] = set()
         for relative in _project_files(root):
             manifest = relative.name == "AndroidManifest.xml" and (
                 relative.parent.parts[-2:] in (("src", "main"), ("src", "release"))
@@ -147,23 +152,29 @@ class ProjectEngine(Engine):
             )
             if not manifest and relative.suffix not in extensions:
                 continue
-            rule_id = DEBUGGABLE_RULE if manifest else HTTP_RULE
-            try:
-                file_findings = (
-                    check_manifest(root, relative) if manifest else check_source(root, relative)
-                )
-            except (OSError, ValueError) as exc:
-                reason = "unreadable_file" if isinstance(exc, OSError) else "invalid_file_content"
-                skipped_files.append({
-                    "path": relative.as_posix(), "rule_id": rule_id, "reason": reason,
-                })
-                skipped[rule_id] += 1
-                continue
-            checked[rule_id] += 1
-            found[rule_id] += len(file_findings)
-            findings.extend(file_findings)
+            checks = (
+                [(DEBUGGABLE_RULE, check_manifest)] if manifest else [(HTTP_RULE, check_source)]
+            )
+            if relative.suffix in _REACT_NATIVE_EXTENSIONS:
+                checks.append((LOG_RULE, check_sensitive_logs))
+            for rule_id, check in checks:
+                try:
+                    file_findings = check(root, relative)
+                except (OSError, ValueError) as exc:
+                    reason = (
+                        "unreadable_file" if isinstance(exc, OSError) else "invalid_file_content"
+                    )
+                    skipped_files.append({
+                        "path": relative.as_posix(), "rule_id": rule_id, "reason": reason,
+                    })
+                    skipped[rule_id] += 1
+                    continue
+                checked_paths.add(relative)
+                checked[rule_id] += 1
+                found[rule_id] += len(file_findings)
+                findings.extend(file_findings)
 
-        files_checked = checked.total()
+        files_checked = len(checked_paths)
         rules = []
         for rule_id, reference in RULE_REFERENCES.items():
             if skipped[rule_id]:
@@ -187,9 +198,16 @@ class ProjectEngine(Engine):
             "skipped_files": skipped_files,
             "summary": {
                 "files_checked": files_checked,
-                "files_skipped": len(skipped_files),
+                "files_skipped": len({entry["path"] for entry in skipped_files}),
                 "findings": len(findings),
                 "findings_by_status": dict(Counter(finding["status"] for finding in findings)),
             },
             "rules": rules,
         }
+
+    @action("Compare two local project scan reports by finding ID and rule coverage.")
+    def compare(self, before: str, after: str) -> dict[str, object]:
+        try:
+            return compare_reports(Path(before).expanduser(), Path(after).expanduser())
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise EngineError(self.name, str(exc)) from exc

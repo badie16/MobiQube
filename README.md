@@ -40,7 +40,6 @@ The installer and portable bundle definitions are in `packaging/` and have not b
 | `runtime` | objection | Runtime exploration: SSL-pinning/root bypass, keystore and class listing, arbitrary commands. |
 | `proxy` | mitmproxy | Capture traffic (regular/transparent/socks/upstream/wireguard); decode flows to JSON. |
 | `network` | adb + mitmproxy | Set up the DAST network anywhere: host IPs, CA install, device proxy, WireGuard tunnel. |
-| `iot` | nmap + binwalk | Host discovery, port/service scanning, firmware signature scan and extraction. |
 | `sim` | built-in | A self-contained DIVA-like device and Frida-script simulator; generate and test payloads with nothing external attached. |
 | `emulator` | Android SDK | Create a virtual device and launch the normal Android emulator in its own window (like Android Studio), with every step streamed to a live log. Optional: root with Magisk, LSPosed and common Xposed modules. Needs host virtualization. |
 | `appdata` | adb + sqlite | Grab a running app's databases and shared_prefs (from a device or the simulator sample data) and open them (SQLite tables/rows, XML). |
@@ -50,7 +49,7 @@ The installer and portable bundle definitions are in `packaging/` and have not b
 
 - Python 3.12+
 - Python dependencies install automatically (`pip install -e .`).
-- External tools discovered on `PATH` (install what you need): `adb` (Android platform-tools) for device engines; `nmap` and `binwalk` for the `iot` engine; `wkhtmltopdf` for MobSF PDF reports (optional). `frida`, `objection`, and `mitmproxy` install as Python dependencies (extras below).
+- External tools discovered on `PATH` (install what you need): `adb` (Android platform-tools) for device engines; `wkhtmltopdf` for MobSF PDF reports (optional). `frida`, `objection`, and `mitmproxy` install as Python dependencies (extras below).
 
 ## Install
 
@@ -93,6 +92,12 @@ The local source scan reports explicit `android:debuggable="true"` in root, main
 
 The versioned JSON report includes summary counts and `rules` with coverage and OWASP references. Coverage states are `executed`, `partial`, `skipped` and `not_applicable`. Each `finding_id` follows the rule, relative path and matched signal, so line changes and moving the root directory preserve it. Renaming a scanned file or changing the matched content can change its ID. The OWASP links describe related checks and controls. Verifying compliance requires additional evidence.
 
+For React Native, the scanner also checks for direct logging of local variables read from sensitive AsyncStorage keys. It recognizes a narrow source pattern and reports potential findings. Indirect flows, custom loggers and interpolated arguments require separate review.
+
+Compare two saved UTF-8 scan reports with `mobiqube project compare before.json after.json`. The comparison distinguishes `new`, `persisting`, `not_detected` and `not_tested`. Rule coverage and skipped files affect the result. A separate verification test can confirm a remediation.
+
+In the Desktop **Source Scan** tab, choose a directory, run the scan and optionally save the same JSON report used by the CLI.
+
 ## Desktop app
 
 A cross-platform PyQt6 GUI over the same engines:
@@ -102,7 +107,7 @@ pip install -e ".[gui]"      # or ".[all]"
 mobiqube ui                      # launches the desktop app
 ```
 
-Tabs: Dashboard (engine readiness), Static (every MobSF analyzer as tables, plus an internal file browser), Frida Hooks (one-click inbuilt hook library, run on the built-in simulator or a real device), Dynamic (150+ techniques), Emulator (the normal Android emulator in its own window, with an activity bar and live log), App Data (grab and open app databases), Proxy, Network, IoT, Findings (all results plus your own, exported as PDF/HTML/XLSX/CSV/JSON/Markdown) and Help. Light, dark or system theme from View > Theme. Every action runs on a worker thread so the UI never freezes.
+Tabs: Dashboard (engine readiness), Static (every MobSF analyzer as tables, plus an internal file browser), Frida Hooks (one-click inbuilt hook library, run on the built-in simulator or a real device), Dynamic (150+ techniques), Emulator (the normal Android emulator in its own window, with an activity bar and live log), App Data (grab and open app databases), Proxy, Network, Findings (all results plus your own, exported as PDF/HTML/XLSX/CSV/JSON/Markdown) and Help. Light, dark or system theme from View > Theme. Every action runs on a worker thread so the UI never freezes.
 
 ## MCP server
 
@@ -186,4 +191,4 @@ QT_QPA_PLATFORM=offscreen pytest -q
 
 ## License and third-party tools
 
-mobiqube is released under GPL-3.0-only (it integrates GPL-licensed MobSF). The wrapped tools keep their own licenses: MobSF (GPL-3.0), Frida (wxWindows), objection (GPL-3.0), mitmproxy (MIT), nmap (NPSL), binwalk (MIT). Installing and using them is your responsibility.
+mobiqube is released under GPL-3.0-only (it integrates GPL-licensed MobSF). The wrapped tools keep their own licenses: MobSF (GPL-3.0), Frida (wxWindows), objection (GPL-3.0), mitmproxy (MIT). Installing and using them is your responsibility.

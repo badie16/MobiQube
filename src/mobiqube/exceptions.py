@@ -19,7 +19,7 @@ class ToolNotFoundError(MobiQubeError):
     """Raised when a required external tool cannot be located on the system.
 
     Attributes:
-        tool: The logical tool name that was requested (e.g. ``"nmap"``).
+        tool: The logical tool name that was requested (e.g. ``"adb"``).
         hint: A human-readable installation hint, when one is known.
     """
 

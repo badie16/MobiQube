@@ -7,6 +7,9 @@
 #ifndef Source
   #define Source "dist\mobiqube"
 #endif
+#ifndef TargetArchitecture
+  #define TargetArchitecture "x64compatible"
+#endif
 
 [Setup]
 ; All relative paths below (and /DSource) resolve from the repository root.
@@ -26,8 +29,8 @@ LicenseFile=LICENSE
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-ArchitecturesInstallIn64BitMode=x64compatible
-ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode={#TargetArchitecture}
+ArchitecturesAllowed={#TargetArchitecture}
 PrivilegesRequiredOverridesAllowed=dialog
 ChangesEnvironment=yes
 
@@ -39,7 +42,7 @@ Name: "addtopath"; Description: "Add the mobiqube command-line tool to PATH (for
 Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\MobiQube"; Filename: "{app}\mobiqube.exe"; Comment: "Mobile & IoT SAST/DAST/pentest toolkit"
+Name: "{group}\MobiQube"; Filename: "{app}\mobiqube.exe"; Comment: "Mobile SAST/DAST/pentest toolkit"
 Name: "{group}\Uninstall MobiQube"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\MobiQube"; Filename: "{app}\mobiqube.exe"; Tasks: desktopicon
 

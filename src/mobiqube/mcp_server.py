@@ -26,12 +26,12 @@ def build_server(config: Config) -> FastMCP:
     mcp = FastMCP(
         name="mobiqube",
         instructions=(
-            "mobiqube is a unified, self-contained Mobile & IoT SAST/DAST/pentest "
+            "mobiqube is a unified, self-contained mobile SAST/DAST/pentest "
             "toolkit. Every capability is exposed here as a tool named "
             "<engine>_<action> across engines: sast (static analysis, in-process, "
             "no server needed), dast (Frida devices/dynamic), hooks (20+ inbuilt "
             "Frida payloads), runtime (objection), proxy (mitmproxy incl. "
-            "WireGuard), network (device interception setup), iot (nmap/binwalk), "
+            "WireGuard), network (device interception setup), "
             "and sim (built-in device/Frida simulator needing nothing attached). "
             "Use for AUTHORISED security testing only. "
             "Discover the full surface with 'mobiqube_capabilities'; check readiness "

@@ -53,18 +53,35 @@ def test_mainwindow_builds_all_tabs(qapp, tmp_path):
     assert titles == [
         "Dashboard",
         "Static (SAST)",
+        "Source Scan",
         "Frida Hooks",
         "Dynamic (DAST)",
         "Emulator",
         "App Data",
         "Proxy",
         "Network",
-        "IoT",
         "Findings",
         "Activity",
         "Settings",
         "Help",
     ]
+
+
+def test_source_scan_desktop_uses_project_engine(qapp, tmp_path):
+    cfg = load_config(workspace=tmp_path / "workspace")
+    cfg.ensure_dirs()
+    target = tmp_path / "project"
+    target.mkdir()
+    (target / "package.json").write_text('{"dependencies":{"react-native":"0.80.0"}}')
+    (target / "api.ts").write_text('const url = "http://example.org";')
+    win = _make_window(cfg)
+    view = win.project_view
+    view.path.setText(str(target))
+    view.scan.click()
+    _drain(qapp, win)
+    assert view.report == win.engine("project").scan(str(target))
+    assert view.table.item(0, 0).text() == "CLEARTEXT_HTTP_LITERAL"
+    assert view.export.isEnabled()
 
 
 def test_sast_view_has_all_analyzer_tabs(qapp, tmp_path):
@@ -374,7 +391,7 @@ def test_dashboard_shows_engines_and_finding_charts(qapp, tmp_path):
     # feed known engine + findings data straight into the fill path
     dash._fill({
         "engines": {"sast": {"ready": True, "details": {"x": 1}},
-                    "iot": {"ready": False, "details": {"error": "no nmap"}}},
+                    "proxy": {"ready": False, "details": {"error": "mitmdump unavailable"}}},
         "findings": [
             {"severity": "high", "source": "sast"},
             {"severity": "high", "source": "sast"},

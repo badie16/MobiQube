@@ -29,7 +29,7 @@ HELP_HTML = """
 </style>
 
 <h1>MobiQube <small>{version}</small></h1>
-<p>A self-contained Mobile &amp; IoT SAST / DAST / penetration-testing toolkit.
+<p>A self-contained Mobile SAST / DAST / penetration-testing toolkit.
 Everything it needs is bundled: MobSF, a Java runtime, jadx, adb, Frida,
 frida-server, mitmproxy and objection. No install, no server, no login.</p>
 
@@ -49,9 +49,8 @@ devices and networks you own or are explicitly permitted to test.</div>
   <li><b>One-Step Assessment</b> (Static tab) scans an app, collects its findings and
       generates a report in a single click. Every task the app runs is recorded on the
       <b>Activity</b> tab with its Output, Log and Parameters.</li>
-  <li><b>Dynamic / Proxy / Network / IoT</b>: device instrumentation, traffic
-      interception (including WireGuard), interception-network setup, and nmap /
-      binwalk recon.</li>
+  <li><b>Dynamic / Proxy / Network</b>: device instrumentation, traffic
+      interception (including WireGuard), and interception-network setup.</li>
 </ol>
 
 <h2>Connection information</h2>

@@ -120,7 +120,8 @@ def test_scan_reports_debug_flag_and_remote_http(tmp_path, filename):
         "findings_by_status": {"potential": 1, "review": 1},
     }
     rules = {rule["rule_id"]: rule for rule in report["rules"]}
-    assert all(rule["status"] == "executed" for rule in rules.values())
+    assert rules["ANDROID_DEBUGGABLE"]["status"] == "executed"
+    assert rules["CLEARTEXT_HTTP_LITERAL"]["status"] == "executed"
     assert rules["ANDROID_DEBUGGABLE"]["owasp"]["mastg"] == "MASTG-TEST-0226"
     assert rules["CLEARTEXT_HTTP_LITERAL"]["owasp"]["masvs"] == "MASVS-NETWORK-1"
     assert {(item["rule_id"], item["path"], item["line"], item["status"])
@@ -153,6 +154,7 @@ def test_scan_reports_invalid_xml_and_ignores_disabled_debugging(tmp_path):
     assert {rule["rule_id"]: rule["status"] for rule in report["rules"]} == {
         "ANDROID_DEBUGGABLE": "partial",
         "CLEARTEXT_HTTP_LITERAL": "not_applicable",
+        "REACT_NATIVE_SENSITIVE_LOG": "not_applicable",
     }
 
 
@@ -186,3 +188,66 @@ def test_scan_rejects_apk(tmp_path):
     result = _detect(tmp_path, target, "scan")
     assert result.exit_code == 1
     assert "Source scan requires" in result.output
+
+
+def test_sensitive_logs_and_report_comparison(tmp_path):
+    target = tmp_path / "app"
+    target.mkdir()
+    (target / "package.json").write_text('{"dependencies":{"react-native":"0.80.0"}}')
+    source = target / "session.ts"
+    source.write_text(
+        'import Storage from "@react-native-async-storage/async-storage";\n'
+        'async function logSession() {\n'
+        '  const token = await Storage.getItem("@auth_token");\n'
+        '  // console.log(token);\n'
+        '  console.warn("session", token);\n'
+        '  const theme = await Storage.getItem("theme");\n'
+        '  console.log(theme);\n'
+        '}\n'
+        'console.log("token");\n'
+    )
+    before = _detect(tmp_path, target, "scan")
+    assert before.exit_code == 0, before.output
+    assert [(item["rule_id"], item["line"]) for item in json.loads(before.stdout)["findings"]] == [
+        ("REACT_NATIVE_SENSITIVE_LOG", 5),
+    ]
+    source.write_text('console.log("session event");\n')
+    after = _detect(tmp_path, target, "scan")
+    assert after.exit_code == 0, after.output
+    assert json.loads(after.stdout)["findings"] == []
+    before_path, after_path = tmp_path / "before.json", tmp_path / "after.json"
+    before_path.write_text(before.stdout, encoding="utf-8")
+    after_path.write_text(after.stdout, encoding="utf-8")
+
+    result = CliRunner().invoke(app, ["--workspace", str(tmp_path / "work"),
+                                    "project", "compare", str(before_path), str(after_path)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["summary"] == {
+        "new": 0, "persisting": 0, "not_detected": 1, "not_tested": 0,
+    }
+
+
+def test_compare_distinguishes_persistence_new_and_missing_coverage(tmp_path):
+    def finding(finding_id, path):
+        return {"finding_id": finding_id, "path": path, "rule_id": "RULE"}
+
+    def write_report(filename, findings, skipped_files):
+        path = tmp_path / filename
+        path.write_text(json.dumps({
+            "schema_version": 1,
+            "findings": findings,
+            "rules": [{"rule_id": "RULE", "status": "executed"}],
+            "skipped_files": skipped_files,
+        }), encoding="utf-8")
+        return str(path)
+
+    same = finding("same", "same.ts")
+    before = write_report("before.json", [same, finding("skipped", "skipped.ts")], [])
+    after = write_report("after.json", [same, finding("new", "new.ts")],
+                         [{"rule_id": "RULE", "path": "skipped.ts"}])
+    result = CliRunner().invoke(app, ["--workspace", str(tmp_path / "work"),
+                                    "project", "compare", before, after])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["summary"] == {
+        "new": 1, "persisting": 1, "not_detected": 0, "not_tested": 1,
+    }

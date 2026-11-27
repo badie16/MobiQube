@@ -3,7 +3,7 @@
 A menu bar / tool bar / status bar application with a tabbed workspace over the
 mobiqube engines: a connection dashboard, static analysis (tabular, with an APK
 file browser), the inbuilt Frida hook library, dynamic/device control, traffic
-proxy, network setup, IoT recon, and help (including MCP setup). Engine calls run
+proxy, network setup and help (including MCP setup). Engine calls run
 on worker threads so the UI stays responsive.
 """
 from __future__ import annotations
@@ -23,7 +23,6 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -48,6 +47,7 @@ from .findings_view import FindingsView
 from .help_view import HelpView
 from .hooks_view import HooksView
 from .icon import app_icon
+from .project_view import ProjectView
 from .sast_view import SASTView
 from .settings_view import SettingsView
 from .worker import Worker
@@ -116,13 +116,14 @@ class MainWindow(QMainWindow):
         self.dashboard_view = DashboardView(self)
         self.tabs.addTab(self.dashboard_view, "Dashboard")
         self.tabs.addTab(self.sast_view, "Static (SAST)")
+        self.project_view = ProjectView(self)
+        self.tabs.addTab(self.project_view, "Source Scan")
         self.tabs.addTab(HooksView(self), "Frida Hooks")
         self.tabs.addTab(DastView(self), "Dynamic (DAST)")
         self.tabs.addTab(EmulatorView(self), "Emulator")
         self.tabs.addTab(AppDataView(self), "App Data")
         self.tabs.addTab(self._tab_proxy(), "Proxy")
         self.tabs.addTab(self._tab_network(), "Network")
-        self.tabs.addTab(self._tab_iot(), "IoT")
         self.tabs.addTab(self.findings_view, "Findings")
         self.tabs.addTab(ActivityView(self), "Activity")
         self.tabs.addTab(SettingsView(self), "Settings")
@@ -309,9 +310,9 @@ class MainWindow(QMainWindow):
         box.setText(
             "<h2>MobiQube</h2>"
             f"<p>version {get_version()}</p>"
-            "<p>Unified, self-contained <b>Mobile &amp; IoT SAST / DAST / "
+            "<p>Unified, self-contained <b>Mobile SAST / DAST / "
             "penetration-testing</b> toolkit.</p>"
-            "<p>Bundles MobSF, Frida, objection, mitmproxy, nmap and binwalk behind "
+            "<p>Bundles MobSF, Frida, objection and mitmproxy behind "
             "one desktop app, a CLI and an MCP server.</p>"
             "<p>License: GPL-3.0-only.</p>"
             "<p style='color:#a33'>For authorised security testing only.</p>"
@@ -436,51 +437,6 @@ class MainWindow(QMainWindow):
             on_result=out.log_json, on_error=lambda e: out.log(f"error: {e}")))
         stat.clicked.connect(lambda: self.submit(
             lambda: self.engine("proxy").status(),
-            on_result=out.log_json, on_error=lambda e: out.log(f"error: {e}")))
-        return w
-
-    def _tab_iot(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        row = QHBoxLayout()
-        self.iot_target = QLineEdit()
-        self.iot_target.setPlaceholderText("target host or CIDR, e.g. 192.168.1.0/24")
-        self.iot_ports = QLineEdit()
-        self.iot_ports.setPlaceholderText("ports e.g. 1-1024")
-        self.iot_ports.setFixedWidth(150)
-        row.addWidget(self.iot_target, 1)
-        row.addWidget(self.iot_ports)
-        scan = _button("Port scan", primary=True)
-        disco = _button("Host discovery")
-        row.addWidget(scan)
-        row.addWidget(disco)
-        lay.addLayout(row)
-        frow = QHBoxLayout()
-        self.iot_fw = QLineEdit()
-        self.iot_fw.setPlaceholderText("firmware image path …")
-        fbrowse = _button("Browse")
-        fscan = _button("Firmware scan")
-        frow.addWidget(self.iot_fw, 1)
-        frow.addWidget(fbrowse)
-        frow.addWidget(fscan)
-        lay.addLayout(frow)
-        out = OutputPane()
-        lay.addWidget(out, 1)
-
-        def browse():
-            path, _ = QFileDialog.getOpenFileName(self, "Firmware image")
-            if path:
-                self.iot_fw.setText(path)
-
-        scan.clicked.connect(lambda: self.submit(
-            lambda: self.engine("iot").port_scan(self.iot_target.text().strip(), ports=self.iot_ports.text().strip() or None),
-            on_result=out.log_json, on_error=lambda e: out.log(f"error: {e}")))
-        disco.clicked.connect(lambda: self.submit(
-            lambda: self.engine("iot").host_discovery(self.iot_target.text().strip()),
-            on_result=out.log_json, on_error=lambda e: out.log(f"error: {e}")))
-        fbrowse.clicked.connect(browse)
-        fscan.clicked.connect(lambda: self.submit(
-            lambda: self.engine("iot").firmware_scan(self.iot_fw.text().strip()),
             on_result=out.log_json, on_error=lambda e: out.log(f"error: {e}")))
         return w
 

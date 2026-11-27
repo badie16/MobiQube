@@ -44,7 +44,7 @@ def main() -> int:
         body = f"Release {version}. See CHANGELOG.md for details."
     header = (
         f"## MobiQube {version}\n\n"
-        "Self-contained Mobile & IoT SAST / DAST / pentest toolkit "
+        "Self-contained mobile SAST / DAST / pentest toolkit "
         "(desktop app + CLI + MCP server).\n\n"
         "### Download\n\n"
         "Windows: run `MobiQube-<version>-setup.exe`, or unzip `MobiQube-windows-x86_64.zip`. "

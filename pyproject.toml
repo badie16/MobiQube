@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "mobiqube"
 version = "0.1.0"
-description = "Unified, cross-platform Mobile & IoT SAST/DAST/pentest toolkit with a CLI and MCP server."
+description = "Unified, cross-platform mobile SAST/DAST/pentest toolkit with a CLI and MCP server."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "GPL-3.0-only" }
 keywords = [
-    "mobile security", "iot security", "sast", "dast", "pentest",
+    "mobile security", "sast", "dast", "pentest",
     "frida", "mobsf", "mitmproxy", "objection", "mcp",
 ]
 classifiers = [
@@ -21,7 +21,7 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 
-# Core runtime dependencies. External binaries (adb, nmap, binwalk, wkhtmltopdf)
+# Core runtime dependencies. External binaries (adb, wkhtmltopdf)
 # are discovered on PATH at runtime and are documented in the README.
 dependencies = [
     "typer>=0.12",

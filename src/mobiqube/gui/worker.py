@@ -1,6 +1,6 @@
 """Background-task plumbing for the GUI.
 
-Engine actions can block (a MobSF scan, an nmap sweep). Running them on the Qt
+Engine actions can block (such as a MobSF scan). Running them on the Qt
 main thread would freeze the UI, so every action runs on a ``QThreadPool`` via
 :class:`Worker`, which emits the result or the error back to the UI thread.
 """

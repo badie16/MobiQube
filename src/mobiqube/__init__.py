@@ -1,4 +1,4 @@
-"""mobiqube: a unified, cross-platform Mobile & IoT SAST/DAST/pentest toolkit.
+"""mobiqube: a unified, cross-platform mobile SAST/DAST/pentest toolkit.
 
 mobiqube wraps and orchestrates best-in-class security engines behind a single
 CLI and an MCP (Model Context Protocol) server:
@@ -7,7 +7,6 @@ CLI and an MCP (Model Context Protocol) server:
     * Instrumentation -> Frida
     * Runtime exploration -> objection
     * Traffic interception -> mitmproxy
-    * IoT / firmware -> nmap + binwalk
 
 The design goal is extensibility: every capability is an :class:`Engine`
 registered in a central :data:`mobiqube.registry.registry`, so new engines can be

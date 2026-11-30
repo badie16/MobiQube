@@ -343,13 +343,17 @@ def test_workspace_tools_float_without_replacing_analysis(qapp, tmp_path):
         menu = rail["Notifications"].menu()
         menu.aboutToShow.emit()
         assert menu.actions()[-1].text() == "No failed tasks"
-        task = win.activity.start("Test failed task")
-        win.activity.finish(task, "error", log="Test diagnostic")
+
+        def failing_task():
+            raise RuntimeError("Test diagnostic")
+
+        win.submit(failing_task, label="Test failed task")
+        _drain(qapp, win)
         menu.aboutToShow.emit()
         menu.actions()[-1].trigger()
         assert win.tabs.currentWidget() is win.activity_view
         assert win.activity_view.detail.currentWidget() is win.activity_view.log_view
-        assert win.activity_view.log_view.toPlainText() == "Test diagnostic"
+        assert "Test diagnostic" in win.activity_view.log_view.toPlainText()
 
         win.shell.open_page(win.home_view)
         assert not settings.isVisible() and not engines.isVisible()
@@ -1039,3 +1043,164 @@ def test_quiet_tasks_are_not_logged(qapp, tmp_path):
     win.submit(lambda: 1, quiet=True, label="should be skipped")
     _drain(qapp, win)
     assert len(win.activity.entries) == n
+
+
+def _make_project(win, name, folder, kind="source"):
+    from mobiqube.projects import Target
+
+    folder.mkdir(parents=True, exist_ok=True)
+    return win.project_store.create(
+        name, [Target(id="", kind=kind, path=str(folder), label=folder.name)]
+    )
+
+
+def test_findings_view_is_scoped_to_the_current_project(qapp, tmp_path):
+    from mobiqube.projects import Finding
+
+    cfg = load_config(workspace=tmp_path)
+    cfg.ensure_dirs()
+    win = _make_window(cfg)
+    _drain(qapp, win)
+    alpha = _make_project(win, "Alpha", tmp_path / "alpha")
+    beta = _make_project(win, "Beta", tmp_path / "beta")
+    win.project_store.add_findings(alpha.id, [Finding(
+        id="finding-alpha", scan_id="scan-001", target_id=alpha.targets[0].id,
+        rule_id="RULE_A", title="Only Alpha", severity="high", source="source",
+    )])
+    win.project_store.add_findings(beta.id, [Finding(
+        id="finding-beta", scan_id="scan-001", target_id=beta.targets[0].id,
+        rule_id="RULE_B", title="Only Beta", severity="warning", source="source",
+    )])
+
+    def titles():
+        view = win.findings_view
+        return [view.table.item(row, 2).text() for row in range(view.table.rowCount())]
+
+    win.open_project(alpha.id)
+    assert titles() == ["Only Alpha"]
+    win.open_project(beta.id)
+    assert titles() == ["Only Beta"]
+    win.current_project = None
+    win.findings_view.refresh()
+    assert titles() == []
+
+
+def test_source_scan_is_recorded_in_the_project(qapp, tmp_path):
+    cfg = load_config(workspace=tmp_path)
+    cfg.ensure_dirs()
+    win = _make_window(cfg)
+    folder = tmp_path / "app" / "src" / "main"
+    folder.mkdir(parents=True)
+    win.load_source_folder(str(tmp_path / "app"))
+    project = win.current_project
+    assert project is not None
+    report = {
+        "schema_version": 1,
+        "tool_version": "test",
+        "project": {"path": str(tmp_path / "app")},
+        "findings": [{
+            "rule_id": "CLEARTEXT_HTTP_LITERAL",
+            "finding_id": "source-finding-1",
+            "status": "potential",
+            "path": "src/main/Api.kt",
+            "line": 12,
+            "message": "A string literal contains a cleartext HTTP URL.",
+            "remediation": "Use HTTPS.",
+        }],
+        "summary": {"files_checked": 1, "files_skipped": 0, "findings": 1},
+        "rules": [],
+        "skipped_files": [],
+    }
+    win.record_source_scan(report, str(tmp_path / "app"))
+    findings = win.project_store.list_findings(project.id)
+    assert [finding.title for finding in findings] == ["CLEARTEXT_HTTP_LITERAL"]
+    assert findings[0].severity == "warning"
+    assert findings[0].source == "source"
+    stored = win.project_store.get(project.id)
+    assert stored is not None and len(stored.scans) == 1
+    assert stored.scans[0].engine == "project"
+    assert (win.project_store.project_dir(project.id) / stored.scans[0].report_file).is_file()
+    win.findings_view.refresh()
+    assert win.findings_view.table.rowCount() == 1
+
+
+def test_sast_scan_findings_are_stored_once_per_hash(qapp, tmp_path):
+    cfg = load_config(workspace=tmp_path)
+    cfg.ensure_dirs()
+    win = _make_window(cfg)
+    apk = tmp_path / "app.apk"
+    apk.write_bytes(b"PK\x03\x04fake")
+    report = {
+        "hash": "deadbeef",
+        "file_name": apk.name,
+        "appsec": {
+            "security_score": 42,
+            "high": [{
+                "title": "Debug enabled",
+                "description": "android:debuggable is true",
+                "file": "AndroidManifest.xml",
+                "line": 7,
+            }],
+            "warning": [],
+            "info": [],
+        },
+    }
+    cfg.reports_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.reports_dir / "deadbeef.json").write_text(json.dumps(report), encoding="utf-8")
+    win.load_app(str(apk))
+    project = win.current_project
+    assert project is not None
+    win.import_scan_findings("deadbeef")
+    _drain(qapp, win)
+    findings = win.project_store.list_findings(project.id)
+    assert [finding.title for finding in findings] == ["Debug enabled"]
+    assert findings[0].severity == "high" and findings[0].source == "sast"
+    stored = win.project_store.get(project.id)
+    assert stored is not None and len(stored.scans) == 1
+    assert stored.scans[0].summary["security_score"] == 42
+
+    win.import_scan_findings("deadbeef")
+    _drain(qapp, win)
+    assert len(win.project_store.get(project.id).scans) == 1
+
+
+def test_activity_view_shows_only_the_current_project(qapp, tmp_path):
+    cfg = load_config(workspace=tmp_path)
+    cfg.ensure_dirs()
+    win = _make_window(cfg)
+    alpha = _make_project(win, "Alpha", tmp_path / "alpha")
+    beta = _make_project(win, "Beta", tmp_path / "beta")
+    win.project_store.add_activity(alpha.id, "Alpha task")
+    win.project_store.add_activity(beta.id, "Beta task")
+
+    def labels():
+        view = win.activity_view
+        return {view.table.item(row, 0).text() for row in range(view.table.rowCount())}
+
+    win.open_project(alpha.id)
+    assert "Alpha task" in labels()
+    assert "Beta task" not in labels()
+    win.open_project(beta.id)
+    assert "Beta task" in labels()
+    assert "Alpha task" not in labels()
+
+
+def test_labelled_tasks_are_written_to_the_open_project(qapp, tmp_path):
+    cfg = load_config(workspace=tmp_path)
+    cfg.ensure_dirs()
+    win = _make_window(cfg)
+    project = _make_project(win, "Tasks", tmp_path / "tasks")
+    win.open_project(project.id)
+    win.submit(lambda: {"ok": 2}, label="Project task", params={"x": 2})
+    _drain(qapp, win)
+    entries = win.project_store.list_activity(project.id)
+    task = next(entry for entry in entries if entry["message"] == "Project task")
+    assert task["status"] == "finished"
+    assert task["output"] == {"ok": 2}
+    assert task["params"] == {"x": 2}
+    win.activity_view.refresh()
+    labels = {
+        win.activity_view.table.item(row, 0).text()
+        for row in range(win.activity_view.table.rowCount())
+    }
+    assert "Project task" in labels

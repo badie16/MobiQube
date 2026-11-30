@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import shutil
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -40,6 +41,7 @@ from PyQt6.QtWidgets import (
 
 from .. import get_version
 from ..config import Config, load_config
+from ..projects import Finding, Project, ProjectStore, Target, finding_fingerprint
 from ..registry import get_engine
 from . import theme
 from .activity import ActivityLog, ActivityView
@@ -103,6 +105,10 @@ class MainWindow(QMainWindow):
 
         self._settings = QSettings()
         self.activity = ActivityLog(config.workspace)
+        self.project_store = ProjectStore(config.workspace)
+        with contextlib.suppress(Exception):
+            self.project_store.migrate_legacy()
+        self.current_project: Project | None = None
 
         self.setWindowTitle(
             f"MobiQube  {get_version()}"
@@ -573,6 +579,25 @@ class MainWindow(QMainWindow):
         self.connection_status.setVisible(not busy and not message)
 
     def _update_workspace_breadcrumb(self, title: str) -> None:
+        project = self.current_project
+        if project is not None:
+            targets = [target for target in project.targets if target.path]
+            if targets:
+                if len(targets) == 1:
+                    label, tooltip = project.name, targets[0].path
+                else:
+                    label = project.name
+                    tooltip = "  ·  ".join(f"{t.kind}: {t.path}" for t in targets)
+                kinds = {target.kind for target in targets}
+                glyph = "stack" if len(kinds) > 1 else ("cube" if kinds == {"apk"} else "folder")
+                self.workspace_mark.setPixmap(line_icon(glyph, "#6eb6fc").pixmap(14, 14))
+                self.workspace_mark.setVisible(True)
+                display = self.workspace_breadcrumb.fontMetrics().elidedText(
+                    label, Qt.TextElideMode.ElideMiddle, 260
+                )
+                self.workspace_breadcrumb.setText(display)
+                self.workspace_breadcrumb.setToolTip(tooltip)
+                return
         source = self.project_view.path.text().strip()
         apk = self.sast_view.path.text().strip()
         show_apk = bool(apk) and (self.tabs.currentWidget() is self.sast_view or not source)
@@ -623,6 +648,7 @@ class MainWindow(QMainWindow):
     def load_source_folder(self, path: str) -> None:
         self._settings.setValue("last_source_dir", path)
         self._remember_target(path)
+        self._link_target("source", path)
         self.project_view.path.setText(path)
         self.shell.open_page(self.project_view)
 
@@ -631,7 +657,292 @@ class MainWindow(QMainWindow):
         normalized = str(Path(path).resolve())
         unique = [item for item in paths if item != normalized]
         self._settings.setValue("recent_targets", [normalized, *unique[:4]])
+        if hasattr(self, "home_view"):
+            self.home_view.refresh_recents()
+
+    # -- projects --------------------------------------------------------
+
+    def _link_target(self, kind: str, path: str) -> Project:
+        """Attach a target to the open project, or create a project for it.
+
+        The current project is extended when it does not yet have a target of
+        this kind (an APK and its source). Opening a second target of a kind the
+        project already has starts a new project, so two unrelated source trees
+        never share findings.
+        """
+        resolved = self._resolved(path)
+        project = self.current_project
+        if project is not None:
+            for target in project.targets:
+                if target.kind == kind and self._resolved(target.path) == resolved:
+                    return project
+            if not any(target.kind == kind for target in project.targets):
+                self.project_store.add_target(
+                    project.id, kind=kind, path=path, label=Path(path).name
+                )
+                project = self.project_store.get(project.id) or project
+                self.current_project = project
+                self.project_store.add_activity(
+                    project.id, f"Linked {kind} target", details=path
+                )
+                return project
+        name = Path(path).stem if kind == "apk" else Path(path).name
+        project = self.project_store.create(
+            name or "Project",
+            [Target(id="", kind=kind, path=path, label=Path(path).name or name)],
+        )
+        self.current_project = project
+        self.project_store.add_activity(project.id, "Project created", details=path)
+        if hasattr(self, "home_view"):
+            self.home_view.refresh_recents()
+        return project
+
+    @staticmethod
+    def _resolved(path: str) -> str:
+        try:
+            return str(Path(path).expanduser().resolve())
+        except (OSError, RuntimeError):
+            return str(path)
+
+    def new_project(self) -> None:
+        from .new_project_dialog import NewProjectDialog
+
+        dialog = NewProjectDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        project = self.project_store.create(
+            dialog.project_name(),
+            dialog.target_list(),
+            description=dialog.description_text(),
+        )
+        self.project_store.add_activity(project.id, "Project created")
+        self.open_project(project.id)
+        self.status(f"Project created: {project.name}", 6000)
+
+    def quick_scan(self) -> None:
+        from .new_project_dialog import NewProjectDialog
+
+        dialog = NewProjectDialog(self, ephemeral=True)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        project = self.project_store.create(
+            dialog.project_name(),
+            dialog.target_list(),
+            description=dialog.description_text() or "Quick Scan",
+            ephemeral=True,
+        )
+        self.project_store.add_activity(project.id, "Quick Scan project created")
+        self.open_project(project.id)
+        self.status(
+            "Quick Scan project created — run the analysis, then Save it from the Home page.",
+            9000,
+        )
+
+    def open_project_dialog(self) -> None:
+        from .open_project_dialog import OpenProjectDialog
+
+        dialog = OpenProjectDialog(self, self.project_store)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.selected_id:
+            self.open_project(dialog.selected_id)
+
+    def open_project(self, project_id: str) -> None:
+        project = self.project_store.get(project_id)
+        if project is None:
+            QMessageBox.information(self, "Open Project", "This project could not be found.")
+            return
+        self.current_project = project
+        source = next(
+            (target for target in project.targets if target.kind in {"source", "vcs"}),
+            None,
+        )
+        apk = next((target for target in project.targets if target.kind == "apk"), None)
+        if source is not None:
+            self.project_view.path.setText(source.path)
+        else:
+            self.project_view.path.setText("")
+        if apk is not None:
+            self.sast_view.path.setText(apk.path)
+        else:
+            self.sast_view.path.setText("")
+        self.project_store.add_activity(project.id, "Project opened")
+        if hasattr(self, "home_view"):
+            self.home_view.refresh_recents()
+        if hasattr(self, "findings_view"):
+            self.findings_view.refresh()
+        self.status(f"Opened project: {project.name}", 5000)
+        if apk is not None:
+            self.shell.open_page(self.sast_view)
+        elif source is not None:
+            self.shell.open_page(self.project_view)
+        else:
+            self.shell.open_page(self.home_view)
+
+    def promote_project(self, project_id: str) -> None:
+        try:
+            project = self.project_store.promote(project_id)
+        except Exception as exc:
+            QMessageBox.warning(self, "Save as Project", str(exc))
+            return
+        self.current_project = project
         self.home_view.refresh_recents()
+        self.status(f"Saved as project: {project.name}", 6000)
+
+    def delete_project(self, project_id: str) -> None:
+        if self.current_project is not None and self.current_project.id == project_id:
+            self.current_project = None
+        self.project_store.delete(project_id)
+        self.home_view.refresh_recents()
+        self.status("Project deleted", 5000)
+
+    def get_from_vcs(self) -> None:
+        from .vcs_dialog import VcsDialog
+
+        dialog = VcsDialog(self, self.config)
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.result:
+            return
+        info = dialog.result
+        path = str(info.get("path") or "")
+        if not path:
+            return
+        existing = self._find_project_by_path(path)
+        if existing is not None:
+            self.open_project(existing.id)
+            return
+        metadata = {
+            key: info[key]
+            for key in ("url", "branch", "commit", "cloned_at")
+            if info.get(key)
+        }
+        project = self.project_store.create(
+            Path(path).name or "Repository",
+            [Target(id="", kind="vcs", path=path, label=Path(path).name, metadata=metadata)],
+        )
+        self.project_store.add_activity(
+            project.id,
+            "Repository cloned",
+            details=f"{metadata.get('url', '')} @ {str(metadata.get('commit', ''))[:8]}",
+        )
+        self.open_project(project.id)
+
+    def import_report(self) -> None:
+        from .import_report_dialog import ImportReportDialog
+
+        dialog = ImportReportDialog(self, self.config.reports_dir)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._import_report_file(dialog.report_path(), dialog.project_name())
+
+    def _import_report_file(self, path: str, name: str) -> None:
+        source = Path(path)
+        try:
+            data = json.loads(source.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Import Report", f"Cannot read the report:\n{exc}")
+            return
+        project = self.project_store.create(
+            name or source.stem, [], description=f"Imported report: {source.name}"
+        )
+        findings = self._findings_from_report(data)
+        if findings:
+            self.project_store.add_findings(project.id, findings)
+        reports_dir = self.project_store.project_dir(project.id) / "reports"
+        reports_dir.mkdir(exist_ok=True)
+        destination = reports_dir / f"report-001{source.suffix.lower() or '.json'}"
+        with contextlib.suppress(OSError):
+            shutil.copy2(source, destination)
+        self.project_store.add_report(
+            project.id,
+            format=source.suffix.lstrip(".").lower() or "json",
+            path=f"reports/{destination.name}",
+        )
+        self.project_store.add_activity(
+            project.id,
+            "Report imported",
+            details=f"{source.name} ({len(findings)} finding(s))",
+        )
+        self.open_project(project.id)
+        self.status(f"Imported report into project '{project.name}'", 8000)
+
+    @staticmethod
+    def _findings_from_report(data: Any) -> list[Finding]:
+        entries: list[tuple[dict[str, Any], str | None]] = []
+
+        def collect(items: Any, severity: str | None = None) -> None:
+            if not isinstance(items, list):
+                return
+            for entry in items:
+                if isinstance(entry, dict):
+                    entries.append((entry, severity))
+
+        if isinstance(data, list):
+            collect(data)
+        elif isinstance(data, dict):
+            collect(data.get("findings"))
+            appsec = data.get("appsec")
+            if isinstance(appsec, dict):
+                for severity in ("high", "warning", "info"):
+                    collect(appsec.get(severity), severity)
+
+        findings: list[Finding] = []
+        for index, (entry, hint) in enumerate(entries):
+            title = str(
+                entry.get("title")
+                or entry.get("name")
+                or entry.get("rule_id")
+                or f"Imported finding {index + 1}"
+            )
+            rule = str(entry.get("rule_id") or entry.get("id") or title)
+            rule = rule.upper().replace(" ", "_")[:64]
+            path = str(entry.get("file") or entry.get("path") or entry.get("filename") or "")
+            raw_line = entry.get("line")
+            line = int(raw_line) if isinstance(raw_line, (int, float)) else None
+            owasp = entry.get("owasp")
+            findings.append(
+                Finding(
+                    id=finding_fingerprint("import", rule, path, line, title),
+                    scan_id="",
+                    target_id="import",
+                    rule_id=rule,
+                    title=title,
+                    severity=str(entry.get("severity") or hint or "info").lower(),
+                    confidence=str(entry.get("confidence") or "low"),
+                    path=path,
+                    line=line,
+                    message=str(entry.get("description") or entry.get("reason") or ""),
+                    remediation=str(entry.get("remediation") or entry.get("fix") or ""),
+                    owasp=owasp if isinstance(owasp, dict) else {},
+                )
+            )
+        return findings
+
+    def demo_project(self) -> None:
+        root = Path(__file__).resolve().parents[3] / "examples" / "local" / "dirna"
+        if not root.is_dir():
+            QMessageBox.information(
+                self,
+                "Demo Project",
+                "The bundled Dirna demo is not available in this installation.",
+            )
+            return
+        existing = self._find_project_by_path(str(root))
+        if existing is not None:
+            self.open_project(existing.id)
+            return
+        project = self.project_store.create(
+            "Dirna Demo",
+            [Target(id="", kind="source", path=str(root), label="dirna")],
+            description="Bundled React Native demo target (examples/local/dirna)",
+        )
+        self.project_store.add_activity(project.id, "Demo project created", details=str(root))
+        self.open_project(project.id)
+
+    def _find_project_by_path(self, path: str) -> Project | None:
+        resolved = self._resolved(path)
+        for project in self.project_store.list():
+            for target in project.targets:
+                if self._resolved(target.path) == resolved:
+                    return project
+        return None
 
     def open_comparison(self) -> None:
         self.shell.open_page(self.compare_view)
@@ -718,6 +1029,7 @@ class MainWindow(QMainWindow):
         """Load an app path into the Static tab (used by Open and drag-drop)."""
         self._settings.setValue("last_app_dir", str(Path(path).parent))
         self._remember_target(path)
+        self._link_target("apk", path)
         self.sast_view.path.setText(path)
         self.shell.open_page(self.sast_view)
 

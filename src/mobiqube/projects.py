@@ -94,7 +94,7 @@ class Target:
     id: str
     kind: str
     path: str
-    label: str
+    label: str = ""
     added_at: str = field(default_factory=_utcnow)
     sha256: str | None = None
     size: int | None = None

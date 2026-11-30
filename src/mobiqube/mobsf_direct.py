@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,10 @@ _CONFIGURED = False
 
 def is_configured() -> bool:
     return _CONFIGURED
+
+
+def missing_dependencies() -> list[str]:
+    return [module for module in ("mobsf", "django") if find_spec(module) is None]
 
 
 def ensure_configured(
@@ -45,6 +50,12 @@ def ensure_configured(
     with _LOCK:
         if _CONFIGURED:
             return
+        missing = missing_dependencies()
+        if missing:
+            raise EngineError(
+                "sast", f"App analysis requires MobSF ({', '.join(missing)} missing). "
+                'Install the APK backend from the project with: python -m pip install ".[mobsf]"',
+            )
         import os
 
         for key, value in env.items():

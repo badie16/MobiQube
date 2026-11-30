@@ -368,10 +368,10 @@ L'interface de configuration se trouve dans l'onglet **Settings** (`src/mobiqube
 4. **Source Scan** — Scan de projet source Android/RN
 5. **Dynamic (DAST)** — Analyse dynamique
 6. **Emulator** — Contrôle de l'émulateur Android
-7. **Findings** — Registre des trouvailles
+7. **Findings** — Trouvailles du projet courant (vue isolée ; l'engine agrège pour CLI/MCP)
 8. **Compare** — Comparaison de rapports avant/après
 9. **Workflow** — Évaluations guidées en une étape
-10. **Activity** — Journal des activités et tâches
+10. **Activity** — Journal des tâches du projet courant (global si aucun projet)
 11. **Settings** — Configuration
 12. **Source File** — Visualisation de fichiers source
 13. **Help** — Aide et documentation CLI/MCP
@@ -560,13 +560,13 @@ Archivage dans Findings
 | Proxy (mitmproxy) | `engines/proxy.py` | `proxy.*` | Settings > Proxy | Proxy |
 | Network setup | `engines/network.py` | — | — | Network |
 | Project detect/scan | `engines/project.py` | — | Source Scan | Source Scan / APK Analysis |
-| Findings | `engines/findings.py` | — | Findings | Findings |
+| Findings | `engines/findings.py` + `projects.py` | — | Findings (projet courant) | Findings |
 | Compare | `engines/project_compare.py` | — | Compare | Compare |
 | Workflow | `engines/workflow.py` | — | Workflow | Workflow |
 | Emulator | `engines/emulator.py` | `emulator.*` | Emulator | Devices |
 | Simulator | `engines/sim.py` | — | — | Simulator |
 | App data | `engines/appdata.py` | — | — | App Data |
-| Activity log | `gui/activity.py` | — | Activity | Activity |
+| Activity log | `gui/activity.py` + `projects.py` | — | Activity (projet courant) | Activity |
 | Dashboard | `gui/dashboard_view.py` | — | Dashboard | Engines |
 
 ---

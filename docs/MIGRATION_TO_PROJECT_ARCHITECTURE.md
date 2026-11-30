@@ -340,7 +340,7 @@ Au démarrage (si workspace/projects/ absent) :
 | 3 | Dialogues New Project / Open Project | ✅ |
 | 4 | Get from VCS : clone Git HTTPS/SSH, refs, token via `GIT_ASKPASS`, détection | ✅ |
 | 6 | More actions : Import Report, Quick Scan (projet éphémère + Save), Demo Project | ✅ |
-| 5 | Isolation Findings / Activity par projet | ⏳ prochaine étape |
+| 5 | Isolation Findings / Activity par projet | ✅ |
 | 7 | Engine `projects` (CLI + MCP) + documentation utilisateur | ⏳ |
 | 8 | Migration des données réelles + validation | ⏳ (migration legacy déjà codée et testée, exécutée au premier lancement) |
 
@@ -358,12 +358,17 @@ Au démarrage (si workspace/projects/ absent) :
 - Les ouvertures historiques (`load_source_folder`, `load_app`, glisser-déposer)
   créent ou enrichissent désormais un projet : un APK rejoint le projet de son
   code source, une deuxième cible du même type ouvre un nouveau projet.
+- `findings_view.py` ne lit plus que `ProjectStore.list_findings(project.id)` :
+  ajout, suppression et génération de rapport écrivent aussi dans le projet.
+- `activity.py` affiche l'activité du projet courant quand un projet est ouvert
+  (et le journal global sinon) ; chaque tâche lancée via `submit()` est écrite
+  dans `activity.json` du projet avec sa sortie, ses paramètres et son statut.
+- Les scans SAST (`import_scan_findings`) et Source Scan (`record_source_scan`)
+  enregistrent leur rapport, leurs findings et une entrée d'activité dans le
+  projet ; un même hash SAST n'est enregistré qu'une seule fois.
 
 ### Reste à faire
 
-- Filtrer `findings_view.py` et `activity_view.py` par `current_project`.
-- Enregistrer les scans (projet/SAST) dans `ProjectStore.add_scan()` /
-  `add_findings()` depuis les vues.
 - Exposer le moteur `projects` en CLI et MCP.
 
 ---

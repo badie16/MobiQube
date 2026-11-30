@@ -8,9 +8,10 @@ so the UI stays smooth.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QFont
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -19,6 +20,8 @@ from PyQt6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -32,6 +35,7 @@ from PyQt6.QtWidgets import (
 )
 
 from . import theme
+from .result_target import target_path, update_result_notice
 from .table_tools import install_copy_menu
 
 
@@ -87,12 +91,17 @@ class _Table(QTableWidget):
 
 
 class SASTView(QWidget):
+    resultsChanged = pyqtSignal()
+    artifactSaved = pyqtSignal(str, str)
+
     """The Static (SAST) tab."""
 
     def __init__(self, host) -> None:
         super().__init__()
         self.host = host
         self._hash: str | None = None
+        self.result_target = ""
+        self.loaded_report: dict | None = None
         self._build()
 
     # -- construction ----------------------------------------------------
@@ -104,7 +113,7 @@ class SASTView(QWidget):
 
         bar = QHBoxLayout()
         self.path = QLineEdit()
-        self.path.setPlaceholderText("Select an APK or IPA to analyse…")
+        self.path.setPlaceholderText("Select an APK or IPA to analyze…")
         open_btn = QPushButton("Open…")
         self.scan_btn = QPushButton("Analyze")
         self.scan_btn.setObjectName("primary")
@@ -121,12 +130,18 @@ class SASTView(QWidget):
         bar.addWidget(self.export_btn)
         lay.addLayout(bar)
 
-        self.summary = QLabel("No analysis yet. Analysis runs in-process; no server or login required.")
+        self.summary = QLabel("Choose an application to start an analysis.")
+        self.summary.setWordWrap(True)
         self.summary.setStyleSheet("padding:4px;")
         lay.addWidget(self.summary)
+        self.result_notice = QLabel()
+        self.result_notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.result_notice.setWordWrap(True)
+        self.result_notice.hide()
+        lay.addWidget(self.result_notice)
+        self.path.textChanged.connect(self._update_result_notice)
 
         self.tabs = QTabWidget()
-        lay.addWidget(self.tabs, 1)
 
         self.t_overview = _Table(["Property", "Value"])
         self.t_findings = _Table(["Severity", "Category", "Issue", "Description"])
@@ -177,11 +192,135 @@ class SASTView(QWidget):
         self.tabs.addTab(self.t_ios, "iOS")
         self.tabs.addTab(self._build_files_tab(), "Files")
         self.tabs.addTab(self.raw_view, "Raw JSON")
+        self._build_sections(lay)
 
         open_btn.clicked.connect(self._open)
         self.scan_btn.clicked.connect(self._scan)
         self.onestep_btn.clicked.connect(self._one_step)
         self.export_btn.clicked.connect(self._export)
+
+    def _build_sections(self, layout: QVBoxLayout) -> None:
+        self.sections = QListWidget()
+        self.sections.setObjectName("apkSections")
+        self.sections.setAccessibleName("APK report sections")
+        self.sections.setMinimumWidth(145)
+        self.sections.setMaximumWidth(215)
+        self.details = QPlainTextEdit()
+        self.details.setObjectName("apkRowDetails")
+        self.details.setReadOnly(True)
+        self.details.setPlaceholderText("Select a row to see its full details.")
+        self.details.setMinimumWidth(160)
+        self.section_groups = {
+            "Summary": ("Overview", "Findings"),
+            "Configuration": ("Permissions", "Certificate", "Manifest", "Network", "Components"),
+            "Code and Binaries": ("Code Analysis", "Binary / NDK", "API", "Strings", "Secrets"),
+            "Indicators": ("Malware Perms", "APKID", "Behaviour", "NIAP", "Perm Mapping",
+                            "Trackers", "URLs / Domains / Email", "SBOM", "iOS"),
+            "Files and Data": ("Files", "Raw JSON"),
+        }
+        positions = {self.tabs.tabText(index): index for index in range(self.tabs.count())}
+        self.section_rows = {}
+        for group, sections in self.section_groups.items():
+            header = QListWidgetItem(group.upper())
+            header.setFlags(Qt.ItemFlag.NoItemFlags)
+            font = header.font()
+            font.setBold(True)
+            header.setFont(font)
+            self.sections.addItem(header)
+            for label in sections:
+                index = positions[label]
+                item = QListWidgetItem(label)
+                item.setData(Qt.ItemDataRole.UserRole, index)
+                self.section_rows[index] = self.sections.count()
+                self.sections.addItem(item)
+
+        self.tabs.tabBar().hide()
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(0)
+        self.section_heading = QLabel()
+        self.section_heading.setObjectName("reportSectionHeading")
+        content_layout.addWidget(self.section_heading)
+        content_layout.addWidget(self.tabs, 1)
+        report = QSplitter(Qt.Orientation.Horizontal)
+        report.addWidget(self.sections)
+        report.addWidget(content)
+        report.addWidget(self.details)
+        report.setStretchFactor(1, 3)
+        report.setStretchFactor(2, 1)
+        report.setSizes([160, 510, 200])
+        self.sections.hide()
+        layout.addWidget(report, 1)
+        self.sections.currentItemChanged.connect(self._select_section)
+        self.tabs.currentChanged.connect(self._sync_section)
+        for index in range(self.tabs.count()):
+            table = self.tabs.widget(index)
+            if isinstance(table, _Table):
+                table.itemSelectionChanged.connect(self._show_row_detail)
+        self._sync_section(self.tabs.currentIndex())
+
+    def _select_section(self, item: QListWidgetItem | None, *_previous) -> None:
+        if item is not None:
+            index = item.data(Qt.ItemDataRole.UserRole)
+            if index is not None:
+                self.tabs.setCurrentIndex(index)
+
+    def _update_result_notice(self) -> None:
+        update_result_notice(self.result_notice, self.result_target, self.path.text(), self.loaded_report is not None)
+
+    def select_report_section(self, section: str) -> None:
+        for index in range(self.tabs.count()):
+            if self.tabs.tabText(index) == section:
+                self.tabs.setCurrentIndex(index)
+                return
+
+    def available_report_sections(self) -> set[str]:
+        if self.loaded_report is None:
+            return set()
+        keys = {
+            "Findings": ("appsec",), "Permissions": ("permissions",),
+            "Certificate": ("certificate_analysis",), "Manifest": ("manifest_analysis",),
+            "Network": ("network_security",),
+            "Components": ("activities", "services", "receivers", "providers", "exported_activities"),
+            "Code Analysis": ("code_analysis",), "Binary / NDK": ("binary_analysis",),
+            "API": ("android_api",), "Strings": ("strings",), "Secrets": ("secrets",),
+            "Malware Perms": ("malware_permissions",), "APKID": ("apkid",),
+            "Behaviour": ("behaviour",), "NIAP": ("niap_analysis",),
+            "Perm Mapping": ("permission_mapping",), "Trackers": ("trackers",),
+            "URLs / Domains / Email": ("urls", "domains", "emails", "firebase_urls"),
+            "SBOM": ("sbom",), "Files": ("files",),
+            "iOS": ("info_plist", "ats_analysis", "binary_info", "macho_analysis",
+                    "dylib_analysis", "framework_analysis", "appstore_details"),
+        }
+        available = {"Overview", "Raw JSON"}
+        available.update(
+            label for label, fields in keys.items()
+            if any(field in self.loaded_report and self.loaded_report[field] is not None for field in fields)
+        )
+        file_name = self.result_target or str(self.loaded_report.get("file_name", ""))
+        if Path(file_name).suffix.lower() == ".apk":
+            available.discard("iOS")
+        return available
+
+    def _sync_section(self, index: int) -> None:
+        self.section_heading.setText(self.tabs.tabText(index))
+        self.sections.setCurrentRow(self.section_rows[index])
+        self.details.setVisible(isinstance(self.tabs.currentWidget(), _Table))
+        self._show_row_detail()
+
+    def _show_row_detail(self) -> None:
+        table = self.tabs.currentWidget()
+        if not isinstance(table, _Table) or table.currentRow() < 0 or not table.selectedIndexes():
+            self.details.clear()
+            return
+        fields = []
+        for column in range(table.columnCount()):
+            cell = table.item(table.currentRow(), column)
+            header = table.horizontalHeaderItem(column)
+            if cell is not None and header is not None:
+                fields.append(f"{header.text()}\n{cell.text()}")
+        self.details.setPlainText("\n\n".join(fields))
 
     def _build_files_tab(self) -> QWidget:
         w = QWidget()
@@ -217,10 +356,12 @@ class SASTView(QWidget):
             return
         self.summary.setText("Analyzing… running all MobSF analyzers in-process.")
         self.scan_btn.setEnabled(False)
+        self.onestep_btn.setEnabled(False)
+        submitted_target = target_path(p)
         self.host.status(f"Analyzing {p} …")
         self.host.submit(
             lambda: self.host.engine("sast").scan(p),
-            on_result=self._scanned,
+            on_result=lambda summary: self._load_result(summary.get("hash"), submitted_target),
             on_error=self._scan_failed,
             label=f"SAST scan: {p.rsplit('/', 1)[-1]}", params={"app": p},
         )
@@ -232,29 +373,25 @@ class SASTView(QWidget):
         self.summary.setText("One-Step Assessment: scan, collect findings, generate a report…")
         self.scan_btn.setEnabled(False)
         self.onestep_btn.setEnabled(False)
+        submitted_target = target_path(p)
         self.host.status("One-Step Assessment running…")
         self.host.submit(
             lambda: self.host.engine("workflow").static_assessment(p, report_format="pdf"),
-            on_result=self._one_step_done,
+            on_result=lambda result: self._one_step_done(result, submitted_target),
             on_error=self._scan_failed,
             label=f"One-Step: {p.rsplit('/', 1)[-1]}", params={"app": p},
         )
 
-    def _one_step_done(self, res: dict) -> None:
-        self.scan_btn.setEnabled(True)
-        self.onestep_btn.setEnabled(True)
+    def _one_step_done(self, res: dict, submitted_target: str = "") -> None:
         self.summary.setText(
             f"One-Step done: score {res.get('security_score')}/100, "
             f"{res.get('findings_imported')} findings, report: {res.get('report')}"
         )
         self.host.status(f"One-Step report: {res.get('report')}", 12000)
         # Load the full report into the tables and refresh Findings.
-        if res.get("scan_hash"):
-            self._hash = res["scan_hash"]
-            self.host.submit(
-                lambda: self.host.engine("sast").report(res["scan_hash"]),
-                on_result=self._populate,
-            )
+        if res.get("report"):
+            self.artifactSaved.emit(submitted_target, str(res["report"]))
+        self._load_result(res.get("scan_hash"), submitted_target)
         if hasattr(self.host, "findings_view"):
             self.host.findings_view.refresh()
 
@@ -264,17 +401,24 @@ class SASTView(QWidget):
         self.summary.setText(f"Analysis failed: {err}")
         self.host.status("Analysis failed")
 
-    def _scanned(self, summary: dict) -> None:
-        self._hash = summary.get("hash")
+    def _load_result(self, scan_hash: str | None, submitted_target: str) -> None:
+        if not scan_hash:
+            self._scan_failed("The analysis did not return a report identifier.")
+            return
         self.host.submit(
-            lambda: self.host.engine("sast").report(self._hash),
-            on_result=self._populate,
+            lambda: self.host.engine("sast").report(scan_hash),
+            on_result=lambda report: self._populate(report, submitted_target, scan_hash),
             on_error=self._scan_failed,
         )
 
-    def _populate(self, ctx: dict) -> None:
+    def _populate(self, ctx: dict, submitted_target: str = "", scan_hash: str | None = None) -> None:
+        self.loaded_report = ctx
+        self.result_target = submitted_target
+        self._hash = scan_hash
+        self._update_result_notice()
         self.scan_btn.setEnabled(True)
-        self.export_btn.setEnabled(True)
+        self.onestep_btn.setEnabled(True)
+        self.export_btn.setEnabled(bool(scan_hash))
         appsec = ctx.get("appsec") or {}
         self.summary.setText(
             f"{ctx.get('file_name')}  ·  {ctx.get('package_name')}  ·  "
@@ -305,9 +449,14 @@ class SASTView(QWidget):
         self._fill_components(ctx)
         self._fill_ios(ctx)
         self._fill_files(ctx.get("files") or [])
+        self.viewer.clear()
         import json as _json
 
         self.raw_view.setPlainText(_json.dumps(ctx, indent=2, default=str))
+        if self.tabs.tabText(self.tabs.currentIndex()) not in self.available_report_sections():
+            self.select_report_section("Overview")
+        self._show_row_detail()
+        self.resultsChanged.emit()
         self.host.status(
             f"Analysis complete: score {appsec.get('security_score')}/100", 8000
         )
@@ -318,9 +467,18 @@ class SASTView(QWidget):
     def _export(self) -> None:
         if not self._hash:
             return
+        scan_hash = self._hash
+        result_target = self.result_target
+
+        def exported(data: dict) -> None:
+            path = data.get("report")
+            self.host.status(f"Report exported: {path}", 8000)
+            if path:
+                self.artifactSaved.emit(result_target, str(path))
+
         self.host.submit(
-            lambda: self.host.engine("sast").export(self._hash),
-            on_result=lambda d: self.host.status(f"Report exported: {d.get('report')}", 8000),
+            lambda: self.host.engine("sast").export(scan_hash),
+            on_result=exported,
             on_error=lambda e: self.host.status(f"Export failed: {e}", 8000),
         )
 
@@ -566,10 +724,21 @@ class SASTView(QWidget):
         if not rel:
             return  # a directory node
         self.viewer.setPlainText(f"Loading {rel} …")
+        report = self.loaded_report
+        scan_hash = self._hash
+
+        def show(res: dict) -> None:
+            if self.loaded_report is report:
+                self._show_file(res)
+
+        def failed(error: str) -> None:
+            if self.loaded_report is report:
+                self.viewer.setPlainText(f"Cannot open: {error}")
+
         self.host.submit(
-            lambda: self.host.engine("sast").file_content(self._hash, rel),
-            on_result=self._show_file,
-            on_error=lambda e: self.viewer.setPlainText(f"Cannot open: {e}"),
+            lambda: self.host.engine("sast").file_content(scan_hash, rel),
+            on_result=show,
+            on_error=failed,
         )
 
     def _show_file(self, res: dict) -> None:

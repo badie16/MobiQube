@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import sys
 
+from PyQt6.QtCore import QEvent
+from PyQt6.QtGui import QPalette
 from PyQt6.QtWidgets import QTextBrowser, QVBoxLayout, QWidget
 
 from .. import get_version
@@ -17,32 +19,46 @@ def _mobiqube_command() -> str:
 
 HELP_HTML = """
 <style>
-  body {{ font-family: 'Segoe UI', Arial, sans-serif; font-size: 13px; color: #1a1a1a; }}
-  h2 {{ color: #0a64ad; border-bottom: 1px solid #a0a0a0; padding-bottom: 3px; }}
-  h3 {{ color: #0a4a80; margin-bottom: 4px; }}
-  code, pre {{ background: #f4f4f4; border: 1px solid #ddd; font-family: Consolas, monospace; }}
+  body {{ font-family: 'Segoe UI', Arial, sans-serif; font-size: 13px; color: {text}; }}
+  h2 {{ color: {link}; border-bottom: 1px solid {surface}; padding-bottom: 3px; }}
+  h3, a {{ color: {link}; }}
+  code, pre {{ background: {surface}; font-family: Consolas, monospace; }}
   pre {{ padding: 8px; }}
   table {{ border-collapse: collapse; }}
-  td, th {{ border: 1px solid #c0c0c0; padding: 4px 8px; text-align: left; }}
-  th {{ background: #eef4fa; }}
-  .note {{ background: #fff8e1; border: 1px solid #e0c060; padding: 8px; }}
+  td, th {{ border: 1px solid {surface}; padding: 4px 8px; text-align: left; }}
+  th, .note {{ background: {surface}; }}
+  .note {{ padding: 8px; }}
 </style>
 
-<h1>MobiQube <small>{version}</small></h1>
-<p>A self-contained Mobile SAST / DAST / penetration-testing toolkit.
-Everything it needs is bundled: MobSF, a Java runtime, jadx, adb, Frida,
-frida-server, mitmproxy and objection. No install, no server, no login.</p>
+<p><a href="#start">Getting Started</a> · <a href="#source">Source Code</a> ·
+<a href="#apk">APK Analysis</a> · <a href="#cli">CLI</a> ·
+<a href="#requirements">Engine Requirements</a> ·
+<a href="#troubleshooting">Troubleshooting</a> · <a href="#about">About</a></p>
 
 <div class="note"><b>Authorised testing only.</b> Use mobiqube only on applications,
 devices and networks you own or are explicitly permitted to test.</div>
 
-<h2>Getting started</h2>
+<h2><a name="start"></a>Getting Started</h2>
+<p>In <b>Projects</b>, open a source folder, an APK, or a saved report. A source folder
+or APK opens its analysis view in the project workspace. Use <b>Engines</b> to check
+what your installation can run.</p>
+
+<h2><a name="source"></a>How to Analyze Source Code</h2>
+<p>Choose <b>Open Folder</b>, select the root of an Android or React Native project,
+then click <b>Scan</b>. Inspect individual findings and use <b>Rule Coverage</b>
+and <b>Skipped Files</b> to check what was analyzed. Use <b>Save JSON</b> to save the
+report for later comparison.</p>
+
+<h2><a name="apk"></a>How to Analyze an APK</h2>
+<p>Choose <b>Open APK</b>, then click <b>Analyze</b> in <b>APK Analysis</b>.
+Use the report sections to inspect results such as findings, permissions, the certificate,
+and the manifest. The <b>Files</b> section browses files listed in the report.</p>
+
+<h3>Other workspace tools</h3>
+<p>Open <b>Devices</b> from the left rail to see connected Android devices and emulator controls.
+Use <b>Show Screen</b> to dock the device display beside the workspace. Session tools open below
+the active page, so you can keep the device display visible while using them.</p>
 <ol>
-  <li><b>Static analysis</b>: open the <b>Static (SAST)</b> tab, choose an APK/IPA,
-      and click <b>Analyze</b>. Results appear as tables (findings, permissions,
-      certificate, manifest, network, code analysis, binary/NDK, trackers,
-      URLs/domains, secrets, components) and you can browse the app's internal
-      files under the <b>Files</b> sub-tab.</li>
   <li><b>Frida hooks</b>: the <b>Frida Hooks</b> tab has 20+ inbuilt payloads.
       Pick one and run it on the built-in <b>simulator</b> (no device needed) or a
       connected device.</li>
@@ -53,19 +69,21 @@ devices and networks you own or are explicitly permitted to test.</div>
       interception (including WireGuard), and interception-network setup.</li>
 </ol>
 
-<h2>Connection information</h2>
-<p>The <b>Dashboard</b> tab and the <b>status bar</b> (bottom) show what is ready on
-this machine:</p>
+<h2><a name="requirements"></a>Engine Requirements</h2>
+<p>Open <b>Engines</b> to run the existing readiness checks and inspect the details
+for each engine on this machine. The project workspace also displays connection
+information in its status bar.</p>
 <table>
   <tr><th>Item</th><th>Meaning</th></tr>
   <tr><td>SAST engine</td><td>MobSF analysis runs in-process. Ready means the bundled analyzer loaded.</td></tr>
-  <tr><td>Device</td><td>Android devices detected via adb. Needed only for live dynamic analysis.</td></tr>
+  <tr><td>Device</td><td>Android devices are detected via
+  <a href="https://developer.android.com/tools/adb">Android Debug Bridge (ADB)</a>.</td></tr>
   <tr><td>Frida / simulator</td><td>The built-in simulator is always ready; a real device enables live hooks.</td></tr>
   <tr><td>Workspace</td><td>Where reports, captures, certificates and logs are stored.</td></tr>
 </table>
 
 <h2>Android emulator: step by step</h2>
-<p>The <b>Emulator</b> tab runs the normal Android SDK emulator, the same one Android
+<p>The emulator controls in <b>Devices</b> run the Android SDK emulator, the same one Android
 Studio uses. It opens in <b>its own window</b> where you see and use the phone. It
 needs host virtualization (Linux <b>KVM</b>, Windows <b>WHPX/HAXM</b> or
 <b>Hyper-V</b>, macOS <b>Hypervisor.framework</b>). The Android SDK and system image
@@ -120,12 +138,28 @@ toolkit. Tools are named <code>&lt;engine&gt;_&lt;action&gt;</code> (e.g.
 <code>mobiqube_capabilities</code> to discover the full tool surface, then
 <code>mobiqube_preflight</code> to see what is ready.</p>
 
-<h2>Command line</h2>
+<h2><a name="cli"></a>CLI Documentation</h2>
 <p>The same executable is also a CLI. Examples:</p>
 <pre>{cmd} info
 {cmd} preflight
+{cmd} project scan ./android-project
 {cmd} sast scan app.apk
 {cmd} hooks test --template ssl-pinning-bypass --device-id sim</pre>
+<p>Use <code>{cmd} --help</code> or append <code>--help</code> to a command group
+to see the available options.</p>
+
+<h2><a name="troubleshooting"></a>Troubleshooting</h2>
+<p>If APK analysis cannot start, check the SAST entry in <b>Engines</b> for missing
+MobSF dependencies. For a device connection, check the DAST details for ADB and
+device detection. For report or log access, check the active workspace path in
+<b>Settings</b> and make sure the directory is writable.</p>
+
+<h2><a name="about"></a>About MobiQube</h2>
+<p>MobiQube {version} is a mobile application security analysis toolkit. It includes
+code originally developed by the MSRF project, adapted for MobiQube.
+MobiQube is distributed under the
+<a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU GPL version 3 only</a>.
+Bundled third-party tools retain their own licenses.</p>
 """
 
 
@@ -134,14 +168,30 @@ class HelpView(QWidget):
         super().__init__()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        browser = QTextBrowser()
-        browser.setOpenExternalLinks(True)
+        self.browser = QTextBrowser()
+        self.browser.setOpenExternalLinks(True)
+        self.browser.document().setDocumentMargin(16)
+        lay.addWidget(self.browser)
+        self._render()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange:
+            self._render()
+
+    def _render(self) -> None:
+        palette = self.palette()
+        scroll = self.browser.verticalScrollBar()
+        position = scroll.value()
         cmd = _mobiqube_command()
-        browser.setHtml(
+        self.browser.setHtml(
             HELP_HTML.format(
                 version=get_version(),
                 cmd=cmd,
                 cmd_json=cmd.replace("\\", "\\\\"),
+                text=palette.color(QPalette.ColorRole.Text).name(),
+                link=palette.color(QPalette.ColorRole.Link).name(),
+                surface=palette.color(QPalette.ColorRole.Button).name(),
             )
         )
-        lay.addWidget(browser)
+        scroll.setValue(position)

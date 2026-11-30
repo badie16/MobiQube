@@ -100,7 +100,7 @@ class DonutChart(_ChartBase):
         total = sum(v for _, v, _ in self._data)
         legend_h = 18 * len(self._data) + 6
         ring_area = self.height() - top - legend_h
-        size = max(60, min(self.width(), ring_area) - 12)
+        size = max(1, min(210, (min(self.width(), ring_area) - 20) / 1.22))
         cx = self.width() / 2
         cy = top + ring_area / 2
         rect = QRectF(cx - size / 2, cy - size / 2, size, size)
@@ -127,14 +127,17 @@ class DonutChart(_ChartBase):
         # centre total
         f = QFont(self.font())
         f.setBold(True)
-        f.setPointSizeF(self.font().pointSizeF() + 3)
+        if f.pixelSize() > 0:
+            f.setPixelSize(f.pixelSize() + 4)
+        else:
+            f.setPointSizeF(f.pointSizeF() + 3)
         p.setFont(f)
         p.setPen(self._ink())
         p.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(int(total)))
         p.setFont(self.font())
 
         # legend
-        ly = top + ring_area + 2
+        ly = min(top + ring_area + 2, int(rect.bottom() + thickness / 2 + 12))
         for label, value, color in self._data:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(color))

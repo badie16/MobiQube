@@ -1,6 +1,6 @@
 """mobiqube desktop application (PyQt6): classic Windows-style shell.
 
-A menu bar / tool bar / status bar application with a tabbed workspace over the
+A desktop application with a sidebar workspace and a status bar over the
 mobiqube engines: a connection dashboard, static analysis (tabular, with an APK
 file browser), the inbuilt Frida hook library, dynamic/device control, traffic
 proxy, network setup and help (including MCP setup). Engine calls run
@@ -12,23 +12,28 @@ import contextlib
 import json
 import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
-from PyQt6.QtCore import Qt, QThreadPool, QTimer
-from PyQt6.QtGui import QAction, QFont
+from PyQt6.QtCore import Qt, QThreadPool, QTimer, QUrl
+from PyQt6.QtGui import QAction, QDesktopServices, QFont
 from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDockWidget,
     QFileDialog,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -39,18 +44,25 @@ from ..registry import get_engine
 from . import theme
 from .activity import ActivityLog, ActivityView
 from .appdata_view import AppDataView
+from .compare_view import CompareView
 from .dashboard_view import DashboardView
 from .dast_view import DastView
+from .desktop_shell import DesktopShell, WorkspacePages
 from .emulator_screen import EmulatorScreen
 from .emulator_view import EmulatorView
 from .findings_view import FindingsView
 from .help_view import HelpView
+from .home_view import HomeView
 from .hooks_view import HooksView
-from .icon import app_icon
+from .icon import app_icon, line_icon
 from .project_view import ProjectView
 from .sast_view import SASTView
+from .session_tools import EngineStatusPane
 from .settings_view import SettingsView
+from .tool_window import ToolWindow
+from .window_chrome import WindowButtons, WindowMenuBar
 from .worker import Worker
+from .workspace_sidebar import WorkspaceSidebar
 
 
 class OutputPane(QPlainTextEdit):
@@ -81,6 +93,7 @@ def _button(text: str, primary: bool = False) -> QPushButton:
 class MainWindow(QMainWindow):
     def __init__(self, config: Config) -> None:
         super().__init__()
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.config = config
         self.pool = QThreadPool.globalInstance()
         self._engines: dict[str, Any] = {}
@@ -104,34 +117,49 @@ class MainWindow(QMainWindow):
                 self.restoreGeometry(geo)
 
         self._build_menu()
-        self._build_toolbar()
         self._build_statusbar()
 
-        self.tabs = QTabWidget()
+        self.tabs = WorkspacePages()
         self.tabs.setDocumentMode(False)
-        self.setCentralWidget(self.tabs)
 
         self.sast_view = SASTView(self)
         self.findings_view = FindingsView(self)
         self.dashboard_view = DashboardView(self)
+        self.home_view = HomeView(self)
+        self.tabs.addTab(self.home_view, "Home")
         self.tabs.addTab(self.dashboard_view, "Dashboard")
         self.tabs.addTab(self.sast_view, "Static (SAST)")
         self.project_view = ProjectView(self)
         self.tabs.addTab(self.project_view, "Source Scan")
-        self.tabs.addTab(HooksView(self), "Frida Hooks")
-        self.tabs.addTab(DastView(self), "Dynamic (DAST)")
-        self.tabs.addTab(EmulatorView(self), "Emulator")
-        self.tabs.addTab(AppDataView(self), "App Data")
-        self.tabs.addTab(self._tab_proxy(), "Proxy")
-        self.tabs.addTab(self._tab_network(), "Network")
+        self.dast_view = DastView(self)
+        self.tabs.addTab(self.dast_view, "Dynamic (DAST)")
+        self.emulator_view = EmulatorView(self)
+        self.tabs.addTab(self.emulator_view, "Emulator")
         self.tabs.addTab(self.findings_view, "Findings")
-        self.tabs.addTab(ActivityView(self), "Activity")
-        self.tabs.addTab(SettingsView(self), "Settings")
+        self.compare_view = CompareView(self)
+        self.tabs.addTab(self.compare_view, "Compare")
+        self.workflow_view = self._tab_workflow()
+        self.tabs.addTab(self.workflow_view, "Workflow")
+        self.activity_view = ActivityView(self)
+        self.tabs.addTab(self.activity_view, "Activity")
+        self.settings_view = SettingsView(self)
+        self.tabs.addTab(self.settings_view, "Settings")
+        self.source_file = OutputPane()
+        self.tabs.addTab(self.source_file, "Source File")
         self.tabs.addTab(HelpView(), "Help")
+        session_tools = [
+            ("Frida Hooks", "hook", HooksView(self)),
+            ("Runtime", "terminal", EngineStatusPane(self, "runtime", "Objection readiness")),
+            ("App Data", "database", AppDataView(self)),
+            ("Proxy", "compare", self._tab_proxy()),
+            ("Network", "globe", self._tab_network()),
+            ("Simulator", "flask", EngineStatusPane(self, "sim", "Device simulator")),
+        ]
+        self._build_workspace(session_tools)
 
         # Dockable live emulator screen: side-by-side with the tabs, or floated
         # into its own window, so it stays usable while working in any tab.
-        self.screen_dock = QDockWidget("Emulator Screen", self)
+        self.screen_dock = QDockWidget("Device Screen", self)
         self.screen_dock.setObjectName("emulator_screen_dock")
         self.screen_dock.setWidget(EmulatorScreen(self))
         self.screen_dock.setFeatures(
@@ -142,9 +170,8 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.screen_dock)
         self.screen_dock.hide()
         toggle = self.screen_dock.toggleViewAction()
-        toggle.setText("Emulator screen (side-by-side)")
+        toggle.setText("Device screen (side-by-side)")
         self._view_menu.addAction(toggle)
-        self._toolbar.addAction(toggle)
 
         # Background connection-info poll (quiet: no busy indicator, no flicker).
         self._conn_timer = QTimer(self)
@@ -153,6 +180,129 @@ class MainWindow(QMainWindow):
         self._refresh_connection()
 
     # -- infra -----------------------------------------------------------
+
+    def _build_workspace(self, session_tools: list[tuple[str, str, QWidget]]) -> None:
+        primary_views = {
+            "Home": ("Projects", "source"),
+            "Dashboard": ("Engines", "overview"),
+            "Source Scan": ("Source Scan", "scan"),
+            "Static (SAST)": ("APK Analysis", "cube"),
+            "Findings": ("Findings", "alert"),
+            "Compare": ("Compare", "stack"),
+            "Dynamic (DAST)": ("Dynamic (DAST)", "play-circle"),
+            "Emulator": ("Devices", "phone"),
+            "Workflow": ("Workflow", "checklist"),
+            "Activity": ("Activity", "activity"),
+            "Settings": ("Settings", "settings"),
+            "Source File": ("Source File", "source"),
+            "Help": ("Help", "help"),
+        }
+        views = {self.tabs.tabText(i): self.tabs.widget(i) for i in range(self.tabs.count())}
+        primary = [(label, views[page], icon) for page, (label, icon) in primary_views.items()]
+        self.workspace_sidebar = WorkspaceSidebar(self)
+        self.shell = DesktopShell(self.tabs, primary, self.home_view, session_tools, self.workspace_sidebar)
+        self.setCentralWidget(self.shell)
+        self._tool_windows: dict[QWidget, ToolWindow] = {
+            self.settings_view: ToolWindow(self, self.settings_view, self.settings_view.content, "Settings"),
+            self.dashboard_view: ToolWindow(self, self.dashboard_view, self.dashboard_view.content, "Engines"),
+        }
+        self.shell.toolRequested.connect(self._show_workspace_tool)
+        self.shell.pageOpening.connect(self._restore_integrated_tool)
+        self.shell.notification_menu.aboutToShow.connect(self._populate_notifications)
+        self.shell.documentChanged.connect(self._update_workspace_breadcrumb)
+        for label, page in (
+            ("Source Scan", self.project_view),
+            ("APK Analysis", self.sast_view),
+            ("Compare", self.compare_view),
+        ):
+            self._scan_menu.addAction(label, lambda _checked=False, page=page: self.shell.open_page(page))
+        run = self._scan_menu.addAction("Run Active Analysis", self._run_top_analysis)
+        run.setShortcut("F5")
+        self._window_menu.addAction("Welcome", lambda: self.shell.open_page(self.home_view))
+        close_document = self._window_menu.addAction("Close Active Tab", self.shell.close_current)
+        close_document.setShortcut("Ctrl+W")
+        for label, page in (("Dynamic (DAST)", self.dast_view), ("Emulator", self.emulator_view)):
+            self.advanced_menu.addAction(
+                label, lambda _checked=False, page=page: self.shell.open_page(page)
+            )
+        self.advanced_menu.addSeparator()
+        for label, _, _ in session_tools:
+            self.advanced_menu.addAction(
+                label, lambda _checked=False, name=label: self.shell.session_tools.open_tool(name)
+            )
+        for kind, field in (("Source Scan", self.project_view.path), ("APK Analysis", self.sast_view.path)):
+            field.textChanged.connect(lambda value, kind=kind: self._show_target(kind, value))
+
+        def update_chrome(home: bool) -> None:
+            if home:
+                self._close_tool_windows()
+            for action in self.menuBar().actions():
+                action.setVisible(not home)
+            self.top_workspace_controls.setVisible(not home)
+            self.welcome_caption.setVisible(home)
+            self.statusBar().setVisible(not home)
+            self.setWindowTitle("Welcome to MobiQube" if home else f"MobiQube  {get_version()}")
+
+        self.shell.welcomeModeChanged.connect(update_chrome)
+        update_chrome(self.shell.welcome_mode)
+
+    def _top_analysis_button(self) -> QPushButton | None:
+        shell = getattr(self, "shell", None)
+        if shell is None or shell.editor.currentWidget() is not self.tabs:
+            return None
+        return {
+            self.project_view: self.project_view.scan,
+            self.sast_view: self.sast_view.scan_btn,
+            self.compare_view: self.compare_view.run,
+        }.get(self.tabs.currentWidget())
+
+    def _run_top_analysis(self) -> None:
+        button = self._top_analysis_button()
+        if button is not None and not self._busy:
+            button.click()
+
+    def _focus_top_search(self) -> None:
+        page = self.tabs.currentWidget()
+        if self.shell.editor.currentWidget() is self.tabs and page is self.sast_view:
+            self.shell.select_category("APK Analysis")
+            self.workspace_sidebar.tree.setFocus()
+            return
+        search = getattr(page, "search", None) if self.shell.editor.currentWidget() is self.tabs else None
+        if search is None:
+            self.shell.open_page(self.findings_view)
+            search = self.findings_view.search
+        field = search if isinstance(search, QLineEdit) else search.findChild(QLineEdit)
+        if field is not None:
+            field.setFocus()
+            field.selectAll()
+
+    def _show_target(self, kind: str, value: str) -> None:
+        path = value.strip()
+        placeholder = "Source folder" if kind == "Source Scan" else "APK file"
+        name = (Path(path).name or path) if path else placeholder
+        self.shell.set_target(kind, name, path)
+        self.workspace_sidebar.refresh()
+
+    def show_source_file(self, root: str, filename: str) -> None:
+        if not root:
+            return
+        try:
+            path = Path(filename).resolve(strict=True)
+            if not path.is_relative_to(Path(root)) or not path.is_file():
+                raise ValueError("Select a file inside the opened source folder.")
+            limit = 256 * 1024
+            with path.open("rb") as source:
+                content = source.read(limit + 1)
+            if b"\x00" in content:
+                raise ValueError("This preview supports UTF-8 text files.")
+            text = content[:limit].decode("utf-8-sig", errors="strict" if len(content) <= limit else "replace")
+            if len(content) > limit:
+                text += "\n\n[Preview limited to 256 KiB]"
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.status(f"Cannot preview file: {exc}", 5000)
+            return
+        self.source_file.setPlainText(f"{path}\n\n{text}")
+        self.shell.open_page(self.source_file)
 
     def engine(self, name: str):
         if name not in self._engines:
@@ -199,14 +349,19 @@ class MainWindow(QMainWindow):
 
     def _set_busy(self, busy: bool) -> None:
         self._busy += 1 if busy else -1
-        self.progress.setVisible(self._busy > 0)
+        self._update_status_bar()
 
     def status(self, message: str, timeout: int = 0) -> None:
-        self.statusBar().showMessage(message, timeout)
+        self._status_message = message
+        self._status_timer.stop()
+        if message and timeout > 0:
+            self._status_timer.start(timeout)
+        self._update_status_bar()
 
     def _set_theme(self, mode: str) -> None:
         self._settings.setValue("theme", mode)
         resolved = theme.apply(QApplication.instance(), mode)
+        self.settings_view.sync_theme(mode)
         self.status(f"Theme: {mode} ({resolved})", 4000)
 
     def import_scan_findings(self, scan_hash: str) -> None:
@@ -220,32 +375,67 @@ class MainWindow(QMainWindow):
     # -- chrome ----------------------------------------------------------
 
     def _build_menu(self) -> None:
-        mbar = self.menuBar()
+        mbar = WindowMenuBar(self)
+        mbar.setObjectName("workspaceMenuBar")
+        self.setMenuBar(mbar)
+        identity = QWidget()
+        identity_layout = QHBoxLayout(identity)
+        identity_layout.setContentsMargins(6, 0, 4, 0)
+        identity_layout.setSpacing(8)
+        brand = QLabel()
+        brand.setPixmap(line_icon("cube", "#4bc6b6").pixmap(22, 22))
+        identity_layout.addWidget(brand)
+        self.welcome_caption = QLabel("Welcome to MobiQube")
+        identity_layout.addWidget(self.welcome_caption)
+        identity.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        mbar.setCornerWidget(identity, Qt.Corner.TopLeftCorner)
+        right = QWidget()
+        right_layout = QHBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(5)
+        self.top_workspace_controls = self._build_top_controls()
+        right_layout.addWidget(self.top_workspace_controls)
+        right_layout.addWidget(WindowButtons(self))
+        mbar.setCornerWidget(right, Qt.Corner.TopRightCorner)
         m_file = mbar.addMenu("&File")
         act_open = QAction("&Open App for Analysis…", self)
         act_open.setShortcut("Ctrl+O")
         act_open.triggered.connect(self._menu_open_app)
         m_file.addAction(act_open)
+        source = QAction("Open &Folder…", self)
+        source.setShortcut("Ctrl+Shift+O")
+        source.triggered.connect(self.open_source_folder)
+        m_file.addAction(source)
+        report = QAction("Open &Report…", self)
+        report.triggered.connect(self.open_local_report)
+        m_file.addAction(report)
         act_ws = QAction("Open &Workspace Folder", self)
         act_ws.triggered.connect(self._open_workspace)
         m_file.addAction(act_ws)
         act_settings = QAction("&Settings", self)
         act_settings.setShortcut("Ctrl+,")
         act_settings.triggered.connect(self._open_settings)
-        m_file.addAction(act_settings)
+        self.addAction(act_settings)
         m_file.addSeparator()
         act_exit = QAction("E&xit", self)
         act_exit.setShortcut("Ctrl+Q")
         act_exit.triggered.connect(self.close)
         m_file.addAction(act_exit)
 
+        edit = mbar.addMenu("&Edit")
+        for label, operation in (
+            ("Undo", "undo"), ("Redo", "redo"), ("Cut", "cut"),
+            ("Copy", "copy"), ("Paste", "paste"), ("Select All", "selectAll"),
+        ):
+            action = edit.addAction(label)
+            action.triggered.connect(lambda _checked=False, name=operation: self._edit_focus(name))
         self._view_menu = mbar.addMenu("&View")
         theme_menu = self._view_menu.addMenu("&Theme")
         from PyQt6.QtGui import QActionGroup
 
         group = QActionGroup(self)
         group.setExclusive(True)
-        current = self._settings.value("theme", "light")
+        current = self._settings.value("theme", theme.DEFAULT_MODE)
         for mode in ("light", "dark", "system"):
             act = QAction(mode.capitalize(), self, checkable=True)
             act.setChecked(mode == current)
@@ -254,53 +444,146 @@ class MainWindow(QMainWindow):
             theme_menu.addAction(act)
         self._view_menu.addSeparator()
 
+        self._scan_menu = mbar.addMenu("&Scan")
         m_tools = mbar.addMenu("&Tools")
+        self.advanced_menu = m_tools.addMenu("Advanced Tools")
         act_pre = QAction("&Preflight (check readiness)", self)
-        act_pre.triggered.connect(lambda: (self.tabs.setCurrentIndex(0), self._refresh_dashboard()))
+        act_pre.triggered.connect(lambda: (
+            self.shell.open_page(self.dashboard_view), self._refresh_dashboard(),
+        ))
         m_tools.addAction(act_pre)
         act_mcp = QAction("&MCP server setup…", self)
-        act_mcp.triggered.connect(lambda: self.tabs.setCurrentWidget(self.tabs.widget(self.tabs.count() - 1)))
+        act_mcp.triggered.connect(lambda: self.shell.open_page(self.tabs.widget(self.tabs.count() - 1)))
         m_tools.addAction(act_mcp)
 
+        self._window_menu = mbar.addMenu("&Window")
         m_help = mbar.addMenu("&Help")
         act_doc = QAction("&Documentation", self)
         act_doc.setShortcut("F1")
-        act_doc.triggered.connect(lambda: self.tabs.setCurrentWidget(self.tabs.widget(self.tabs.count() - 1)))
+        act_doc.triggered.connect(lambda: self.shell.open_page(self.tabs.widget(self.tabs.count() - 1)))
         m_help.addAction(act_doc)
         act_about = QAction("&About", self)
         act_about.triggered.connect(self._about)
         m_help.addAction(act_about)
+        mbar.watch_menus()
 
-    def _build_toolbar(self) -> None:
-        tb = self.addToolBar("Main")
-        self._toolbar = tb
-        tb.setMovable(False)
-        a_open = QAction("Open App", self)
-        a_open.triggered.connect(self._menu_open_app)
-        tb.addAction(a_open)
-        a_refresh = QAction("Refresh Status", self)
-        a_refresh.triggered.connect(self._refresh_dashboard)
-        tb.addAction(a_refresh)
-        tb.addSeparator()
-        a_help = QAction("Help", self)
-        a_help.triggered.connect(lambda: self.tabs.setCurrentWidget(self.tabs.widget(self.tabs.count() - 1)))
-        tb.addAction(a_help)
+    def _build_top_controls(self) -> QWidget:
+        controls = QWidget()
+        row = QHBoxLayout(controls)
+        row.setContentsMargins(4, 1, 7, 1)
+        row.setSpacing(3)
+        search = self._top_icon("search", "Search in Current View")
+        search.clicked.connect(self._focus_top_search)
+        row.addWidget(search)
+        settings = self._top_icon("sliders", "Settings")
+        settings.clicked.connect(lambda: self._show_workspace_tool(self.settings_view))
+        row.addWidget(settings)
+        return controls
+
+    def _populate_notifications(self) -> None:
+        menu = self.shell.notification_menu
+        menu.clear()
+        menu.addSection("Recent task failures")
+        failures = [entry for entry in self.activity.entries
+                    if entry.get("status") == "error" and isinstance(entry.get("id"), int)]
+        for entry in reversed(failures[-8:]):
+            name = str(entry.get("label", "Task failed")).replace("&", "&&")
+            menu.addAction(name, lambda _checked=False, entry_id=entry["id"]: self._open_failed_task(entry_id))
+        if not failures:
+            menu.addAction("No failed tasks").setEnabled(False)
+
+    def _open_failed_task(self, entry_id: int) -> None:
+        self.open_activity_entry(entry_id)
+
+    def open_activity_entry(self, entry_id: int) -> None:
+        self.shell.open_page(self.activity_view)
+        self.activity_view.show_task_log(entry_id)
+
+    @staticmethod
+    def _top_icon(glyph: str, label: str, color: str = "#8799b0") -> QToolButton:
+        button = QToolButton()
+        button.setObjectName("topIcon")
+        button.setIcon(line_icon(glyph, color))
+        button.setToolTip(label)
+        button.setAccessibleName(label)
+        return button
+
+    def _edit_focus(self, name: str) -> None:
+        operation = getattr(self.focusWidget(), name, None)
+        if callable(operation):
+            operation()
 
     def _build_statusbar(self) -> None:
         sb = self.statusBar()
+        sb.setSizeGripEnabled(False)
+        content = QWidget()
+        row = QHBoxLayout(content)
+        row.setContentsMargins(5, 0, 5, 0)
+        row.setSpacing(8)
+        self.workspace_mark = QLabel()
+        self.workspace_mark.hide()
+        row.addWidget(self.workspace_mark)
+        self.workspace_breadcrumb = QLabel()
+        self.workspace_breadcrumb.setObjectName("workspaceBreadcrumb")
+        self.workspace_breadcrumb.setTextFormat(Qt.TextFormat.PlainText)
+        row.addWidget(self.workspace_breadcrumb)
+        row.addStretch()
+        self.status_note = QLabel()
+        self.status_note.setObjectName("workspaceStatusNote")
+        self.status_note.setTextFormat(Qt.TextFormat.PlainText)
+        row.addWidget(self.status_note)
         self.progress = QProgressBar()
+        self.progress.setObjectName("workspaceProgress")
         self.progress.setRange(0, 0)
-        self.progress.setFixedWidth(120)
-        self.progress.setFixedHeight(14)
+        self.progress.setFixedSize(120, 4)
         self.progress.setTextVisible(False)
-        self.progress.hide()
+        self.progress.setAccessibleName("Task progress")
+        row.addWidget(self.progress)
+        self.dismiss_status = self._top_icon("close", "Dismiss status message")
+        self.dismiss_status.setObjectName("dismissStatus")
+        self.dismiss_status.clicked.connect(lambda: self.status(""))
+        row.addWidget(self.dismiss_status)
+        self.connection_status = QWidget()
+        indicators = QHBoxLayout(self.connection_status)
+        indicators.setContentsMargins(0, 0, 0, 0)
+        indicators.setSpacing(12)
         self.conn_sast = QLabel("SAST: …")
         self.conn_dev = QLabel("Devices: …")
-        self.conn_ws = QLabel(f"Workspace: {self.config.workspace}")
-        for w in (self.conn_sast, self.conn_dev, self.conn_ws):
-            sb.addPermanentWidget(w)
-        sb.addPermanentWidget(self.progress)
-        self.status("Ready")
+        self.conn_ws = QLabel("Local workspace")
+        self.conn_ws.setToolTip(str(self.config.workspace))
+        for label in (self.conn_sast, self.conn_dev, self.conn_ws):
+            indicators.addWidget(label)
+        row.addWidget(self.connection_status)
+        sb.addPermanentWidget(content, 1)
+        self._status_message = ""
+        self._status_timer = QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.timeout.connect(lambda: self.status(""))
+        self._update_status_bar()
+
+    def _update_status_bar(self) -> None:
+        busy = self._busy > 0
+        message = self._status_message or ("Working…" if busy else "")
+        text = self.status_note.fontMetrics().elidedText(message, Qt.TextElideMode.ElideRight, 290)
+        self.status_note.setText(text)
+        self.status_note.setToolTip(message)
+        self.status_note.setVisible(bool(message))
+        self.dismiss_status.setVisible(bool(self._status_message))
+        self.progress.setVisible(busy)
+        self.connection_status.setVisible(not busy and not message)
+
+    def _update_workspace_breadcrumb(self, title: str) -> None:
+        source = self.project_view.path.text().strip()
+        apk = self.sast_view.path.text().strip()
+        show_apk = bool(apk) and (self.tabs.currentWidget() is self.sast_view or not source)
+        target = apk if show_apk else source
+        label = (Path(target).name or target) if target else title
+        glyph = "cube" if show_apk else "folder" if target else "report"
+        self.workspace_mark.setPixmap(line_icon(glyph, "#6eb6fc").pixmap(14, 14))
+        self.workspace_mark.setVisible(bool(label))
+        display = self.workspace_breadcrumb.fontMetrics().elidedText(label, Qt.TextElideMode.ElideMiddle, 260)
+        self.workspace_breadcrumb.setText(display)
+        self.workspace_breadcrumb.setToolTip(target or label)
 
     def _about(self) -> None:
         box = QMessageBox(self)
@@ -320,13 +603,70 @@ class MainWindow(QMainWindow):
         box.exec()
 
     def _menu_open_app(self) -> None:
+        self._choose_app("Mobile apps (*.apk *.ipa);;All files (*)")
+
+    def open_apk(self) -> None:
+        self._choose_app("Android packages (*.apk)")
+
+    def _choose_app(self, filters: str) -> None:
         start_dir = str(self._settings.value("last_app_dir", ""))
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Select application", start_dir,
-            "Mobile apps (*.apk *.ipa);;All files (*)"
-        )
+        path, _ = QFileDialog.getOpenFileName(self, "Select application", start_dir, filters)
         if path:
             self.load_app(path)
+
+    def open_source_folder(self) -> None:
+        start_dir = str(self._settings.value("last_source_dir", ""))
+        path = QFileDialog.getExistingDirectory(self, "Choose an Android project", start_dir)
+        if path:
+            self.load_source_folder(path)
+
+    def load_source_folder(self, path: str) -> None:
+        self._settings.setValue("last_source_dir", path)
+        self._remember_target(path)
+        self.project_view.path.setText(path)
+        self.shell.open_page(self.project_view)
+
+    def _remember_target(self, path: str) -> None:
+        paths = self._settings.value("recent_targets", [], type=list)
+        normalized = str(Path(path).resolve())
+        unique = [item for item in paths if item != normalized]
+        self._settings.setValue("recent_targets", [normalized, *unique[:4]])
+        self.home_view.refresh_recents()
+
+    def open_comparison(self) -> None:
+        self.shell.open_page(self.compare_view)
+
+    def open_local_report(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open saved analysis report", str(self.config.reports_dir), "JSON reports (*.json)"
+        )
+        if not path:
+            return
+        self.show_saved_report(path)
+
+    def show_saved_report(self, path: str) -> None:
+        if Path(path).suffix.lower() != ".json":
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+                self.status("Could not open the saved report.", 5000)
+            return
+        try:
+            report = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+            if not isinstance(report, dict):
+                raise ValueError("Expected a JSON report object.")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Cannot open report", str(exc))
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(Path(path).name)
+        dialog.resize(820, 580)
+        layout = QVBoxLayout(dialog)
+        viewer = OutputPane()
+        viewer.log_json(report)
+        layout.addWidget(viewer)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
 
     def _open_workspace(self) -> None:
         from PyQt6.QtCore import QUrl
@@ -336,33 +676,83 @@ class MainWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.config.workspace)))
 
     def _open_settings(self) -> None:
-        for i in range(self.tabs.count()):
-            if self.tabs.tabText(i) == "Settings":
-                self.tabs.setCurrentIndex(i)
-                return
+        if self._tool_windows[self.settings_view].isVisible():
+            self._show_workspace_tool(self.settings_view)
+        else:
+            self.shell.open_page(self.settings_view)
+
+    def open_engine_manager(self) -> None:
+        if self._tool_windows[self.settings_view].isVisible():
+            self._show_workspace_tool(self.dashboard_view)
+        else:
+            self.shell.open_page(self.dashboard_view)
+
+    def open_engine_settings(self, engine: str) -> None:
+        if self._tool_windows[self.dashboard_view].isVisible():
+            self._show_workspace_tool(self.settings_view)
+        else:
+            self._open_settings()
+        self.settings_view.open_engine(engine)
+
+    def _show_workspace_tool(self, page: QWidget) -> None:
+        window = self._tool_windows[page]
+        if not window.isVisible():
+            self.shell.close_page(page)
+        window.show_tool()
+
+    def _restore_integrated_tool(self, page: QWidget) -> None:
+        window = self._tool_windows.get(page)
+        if window is not None and window.isVisible():
+            window.close()
+
+    def _close_tool_windows(self) -> None:
+        for window in self._tool_windows.values():
+            if window.isVisible():
+                window.close()
+
+    def apply_engine_settings(self) -> None:
+        self.emulator_view.apply_config_defaults()
+        self.proxy_mode.setCurrentText(self.config.proxy.mode)
 
     def load_app(self, path: str) -> None:
         """Load an app path into the Static tab (used by Open and drag-drop)."""
-        from pathlib import Path as _P
-
-        self._settings.setValue("last_app_dir", str(_P(path).parent))
+        self._settings.setValue("last_app_dir", str(Path(path).parent))
+        self._remember_target(path)
         self.sast_view.path.setText(path)
-        self.tabs.setCurrentWidget(self.sast_view)
+        self.shell.open_page(self.sast_view)
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt override
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
-        if any(u.toLocalFile().lower().endswith((".apk", ".ipa")) for u in urls):
+        if any(u.isLocalFile() and self._can_open_target(u.toLocalFile()) for u in urls):
             event.acceptProposedAction()
+
+    @staticmethod
+    def _can_open_target(path: str) -> bool:
+        if not path:
+            return False
+        target = Path(path)
+        return target.is_dir() or target.suffix.lower() in {".apk", ".ipa"}
 
     def dropEvent(self, event) -> None:  # noqa: N802 - Qt override
         for u in event.mimeData().urls():
+            if not u.isLocalFile():
+                continue
             p = u.toLocalFile()
-            if p.lower().endswith((".apk", ".ipa")):
+            if not self._can_open_target(p):
+                continue
+            if Path(p).is_dir():
+                self.load_source_folder(p)
+            else:
                 self.load_app(p)
-                self.status(f"Loaded {p}", 5000)
-                break
+            self.status(f"Loaded {p}", 5000)
+            event.acceptProposedAction()
+            break
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if not self.settings_view.confirm_discard():
+            event.ignore()
+            return
+        self._close_tool_windows()
         # Remember the window size/position for next launch.
         with contextlib.suppress(Exception):
             self._settings.setValue("geometry", self.saveGeometry())
@@ -382,9 +772,16 @@ class MainWindow(QMainWindow):
             try:
                 from .. import device as dev
 
-                info["devices"] = len([d for d in dev.list_devices() if d.state == "device"])
-            except Exception:
+                devices = dev.list_devices()
+                info["devices"] = sum(d.state == "device" for d in devices)
+                info["device_rows"] = [
+                    ("Emulator" if d.serial.startswith("emulator-") else "Device",
+                     d.serial, d.model, d.state)
+                    for d in devices
+                ]
+            except Exception as exc:
                 info["devices"] = 0
+                info["device_error"] = str(exc)
             return info
 
         self.submit(work, on_result=self._apply_connection, quiet=True)
@@ -392,6 +789,12 @@ class MainWindow(QMainWindow):
     def _apply_connection(self, info: dict) -> None:
         self.conn_sast.setText("SAST: ready" if info.get("sast") else "SAST: unavailable")
         self.conn_dev.setText(f"Devices: {info.get('devices', 0)}")
+        self.emulator_view.show_devices(info.get("device_rows", ()), info.get("device_error"))
+        self.workspace_sidebar.refresh()
+
+    def show_device_screen(self) -> None:
+        self.screen_dock.show()
+        self.screen_dock.raise_()
 
     # -- Dashboard -------------------------------------------------------
 
@@ -399,6 +802,23 @@ class MainWindow(QMainWindow):
         self.dashboard_view.refresh()
 
     # -- generic action tabs ---------------------------------------------
+
+    def _tab_workflow(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        group = QGroupBox("APK assessment")
+        section = QVBoxLayout(group)
+        description = QLabel(
+            "One-Step Assessment analyzes an APK, collects its findings, and generates a PDF report."
+        )
+        description.setWordWrap(True)
+        section.addWidget(description)
+        open_apk_view = _button("Open APK Analysis", primary=True)
+        open_apk_view.clicked.connect(lambda: self.shell.open_page(self.sast_view))
+        section.addWidget(open_apk_view, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(group)
+        layout.addStretch()
+        return page
 
     def _tab_network(self) -> QWidget:
         return self._actions_tab(
@@ -418,6 +838,7 @@ class MainWindow(QMainWindow):
         row.addWidget(QLabel("Mode:"))
         self.proxy_mode = QComboBox()
         self.proxy_mode.addItems(["regular", "transparent", "wireguard", "socks5"])
+        self.proxy_mode.setCurrentText(self.config.proxy.mode)
         row.addWidget(self.proxy_mode)
         start = _button("Start capture", primary=True)
         stop = _button("Stop capture")
@@ -482,7 +903,7 @@ def run() -> int:
     app.setWindowIcon(app_icon())
     from PyQt6.QtCore import QSettings
 
-    theme.apply(app, QSettings().value("theme", "light"))
+    theme.apply(app, QSettings().value("theme", theme.DEFAULT_MODE))
     window = MainWindow(config)
     window.show()
     return app.exec()

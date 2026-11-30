@@ -1,187 +1,394 @@
-"""Dashboard: engine readiness at a glance plus findings charts.
-
-The engine table shows only the name and status; an info button per row opens
-the full preflight details in a dialog (they are noisy in a column). Below,
-charts summarise the findings collected so far: counts by severity (bar and
-donut) and by source, plus an engine-readiness donut.
-"""
+"""Engine Manager backed by the registry and existing preflight checks."""
 from __future__ import annotations
 
-import json
-from collections import Counter
 from typing import Any
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import (
-    QAbstractItemView,
-    QDialog,
-    QGridLayout,
+    QButtonGroup,
+    QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
-    QPlainTextEdit,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
     QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
+    QScrollArea,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
-from . import theme
-from .charts import BarChart, DonutChart
+from ..registry import engine_classes
+from .engine_configuration import ENGINE_LABELS
+from .icon import line_icon
 
-# Severity buckets shown in the charts, in order, with a colour each.
-_SEV_ORDER = ["critical", "high", "warning", "medium", "low", "info", "note"]
-_SOURCE_COLORS = ["#4aa3ff", "#3fb950", "#d19a00", "#a371f7", "#e05561", "#26c6da"]
+_ENGINES = {
+    "sast": ("Static Analysis (SAST)", "APK analysis with MobSF", "scan"),
+    "dast": ("Dynamic Analysis (DAST)", "On-device analysis", "run"),
+    "emulator": ("Android Emulator", "Virtual Android devices", "monitor"),
+    "proxy": ("Network Proxy", "Traffic capture with mitmproxy", "network"),
+    "hooks": ("Frida Hooks", "Instrumentation templates", "activity"),
+    "findings": ("Findings Registry", "Centralized findings", "findings"),
+    "runtime": ("Runtime", "Runtime inspection with objection", "tools"),
+    "project": ("Source Scan", "Local Android and React Native projects", "folder"),
+    "appdata": ("Application Data", "Application files and databases", "apk"),
+    "network": ("Network", "Local device networking", "network"),
+    "sim": ("Device Simulator", "Built-in simulated device", "monitor"),
+    "workflow": ("Assessment Workflow", "Scan, collect findings, and report", "overview"),
+}
+_CHECKS = {
+    "sast": {"mobsf_available": "MobSF", "java": "Java", "jadx": "jadx"},
+    "dast": {"adb": "ADB", "frida_python": "Frida (Python)", "frida_cli": "Frida CLI"},
+    "emulator": {"sdkmanager": "Android SDK Manager", "emulator": "Android Emulator",
+                 "avdmanager": "AVD Manager"},
+    "network": {"adb": "ADB"},
+    "proxy": {"mitmdump": "mitmdump"},
+    "runtime": {"objection": "objection"},
+    "appdata": {"adb": "ADB (physical devices)"},
+}
+_SETUP = {
+    "appdata": "ADB is needed for physical Android devices. Install Android SDK Platform-Tools and make adb available on PATH.",
+    "dast": "Install Android SDK Platform-Tools and make adb available on PATH. The Python environment running MobiQube also needs Frida.",
+    "network": "Install Android SDK Platform-Tools and make adb available on PATH.",
+    "runtime": "Make the objection CLI available on PATH, then run Verify again.",
+}
+_STATUS = {
+    "ready": "Ready",
+    "missing": "Configuration required",
+    "pending": "Check in progress",
+    "error": "Error",
+}
 
 
-def _sev_color(name: str) -> str:
-    return theme.SEVERITY_COLORS.get(name, "#8899a6")
+def _engine_labels(name: str) -> tuple[str, str, str]:
+    return _ENGINES.get(name, (name, "", "tools"))
+
+
+def _badge(text: str, tone: str) -> QLabel:
+    label = QLabel(text)
+    label.setObjectName("engineBadge")
+    label.setProperty("tone", tone)
+    return label
 
 
 class DashboardView(QWidget):
     def __init__(self, host) -> None:
         super().__init__()
         self.host = host
+        self.registry = {engine.name: engine for engine in engine_classes()}
+        self.report: dict[str, dict] = {name: {"purpose": engine.summary}
+                                        for name, engine in self.registry.items()}
+        self.selected_engine: str | None = None
+        self._preferred_engine: str | None = None
+        self._checking: set[str] = set()
         self._build()
         self.refresh()
 
-    # -- layout ----------------------------------------------------------
-
     def _build(self) -> None:
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(8, 8, 8, 8)
+        frame = QVBoxLayout(self)
+        frame.setContentsMargins(0, 0, 0, 0)
+        self.content = QWidget()
+        frame.addWidget(self.content)
+        layout = QVBoxLayout(self.content)
+        layout.setContentsMargins(12, 12, 12, 12)
+        header = QHBoxLayout()
+        title_column = QVBoxLayout()
+        title_column.setSpacing(2)
+        title = QLabel("Engines")
+        title.setObjectName("enginePageTitle")
+        subtitle = QLabel("Manage analysis engines and dependencies")
+        subtitle.setObjectName("engineMuted")
+        title_column.addWidget(title)
+        title_column.addWidget(subtitle)
+        header.addLayout(title_column, 1)
+        self.refresh_button = QPushButton(line_icon("refresh", "#7792b6"), "Refresh")
+        self.refresh_button.clicked.connect(self.refresh)
+        header.addWidget(self.refresh_button)
+        layout.addLayout(header)
 
-        head = QHBoxLayout()
-        head.addWidget(QLabel("<b>Dashboard</b>"))
-        self.summary = QLabel("")
-        head.addSpacing(12)
-        head.addWidget(self.summary)
-        head.addStretch(1)
-        refresh = QPushButton("Refresh")
-        refresh.setObjectName("primary")
-        refresh.clicked.connect(self.refresh)
-        head.addWidget(refresh)
-        lay.addLayout(head)
+        filters = QHBoxLayout()
+        self.search = QLineEdit(placeholderText="Search engines...")
+        self.search.setAccessibleName("Search engines")
+        self.search.setMaximumWidth(345)
+        self.search.addAction(line_icon("search", "#8799b0"), QLineEdit.ActionPosition.LeadingPosition)
+        self.search.textChanged.connect(self._filter)
+        filters.addWidget(self.search, 1)
+        self.filters = QButtonGroup(self)
+        for index, label in enumerate(("All", "Ready", "Configuration required")):
+            button = QPushButton(label)
+            button.setObjectName("engineFilter")
+            button.setCheckable(True)
+            self.filters.addButton(button, index)
+            filters.addWidget(button)
+        self.filters.button(0).setChecked(True)
+        self.filters.idClicked.connect(self._filter)
+        filters.addStretch()
+        layout.addLayout(filters)
 
-        body = QHBoxLayout()
-        lay.addLayout(body, 1)
+        self.engines = QListWidget()
+        self.engines.setObjectName("engineList")
+        self.engines.setAccessibleName("Registered engines")
+        self.engines.setMinimumWidth(320)
+        self.engines.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.engines.currentItemChanged.connect(self._choose_engine)
 
-        # Left: engine readiness table (Engine | Status | info button).
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Engine", "Status", ""])
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setAlternatingRowColors(True)
-        self.table.verticalHeader().setVisible(False)
-        h = self.table.horizontalHeader()
-        h.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        h.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        h.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.setMaximumWidth(360)
-        body.addWidget(self.table)
+        details = QFrame()
+        details.setObjectName("enginePanel")
+        details_layout = QVBoxLayout(details)
+        details_layout.setContentsMargins(1, 1, 1, 12)
+        details_layout.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setObjectName("engineDetailScroll")
+        scroll.viewport().setObjectName("engineDetailViewport")
+        scroll.setWidgetResizable(True)
+        details_layout.addWidget(scroll, 1)
+        content = QWidget()
+        content.setObjectName("engineDetailBody")
+        scroll.setWidget(content)
+        self.detail = QVBoxLayout(content)
+        self.detail.setContentsMargins(16, 14, 16, 14)
+        self.detail.setSpacing(8)
 
-        # Right: a 2x2 grid of charts.
-        charts = QGridLayout()
-        self.c_sev_bar = BarChart("Findings by severity")
-        self.c_sev_donut = DonutChart("Severity share")
-        self.c_source = BarChart("Findings by source")
-        self.c_engines = DonutChart("Engine readiness")
-        charts.addWidget(self.c_sev_bar, 0, 0)
-        charts.addWidget(self.c_sev_donut, 0, 1)
-        charts.addWidget(self.c_source, 1, 0)
-        charts.addWidget(self.c_engines, 1, 1)
-        wrap = QWidget()
-        wrap.setLayout(charts)
-        body.addWidget(wrap, 1)
+        actions = QHBoxLayout()
+        actions.setContentsMargins(16, 8, 16, 0)
+        actions.addStretch()
+        self.recheck = QPushButton(line_icon("refresh", "#7792b6"), "Verify")
+        self.recheck.clicked.connect(self._verify_selected)
+        actions.addWidget(self.recheck)
+        self.instructions = QPushButton("Instructions")
+        self.instructions.clicked.connect(self._show_instructions)
+        actions.addWidget(self.instructions)
+        self.configure = QPushButton(line_icon("gear", "#ffffff"), "Configure")
+        self.configure.setObjectName("primary")
+        self.configure.clicked.connect(self._configure_selected)
+        actions.addWidget(self.configure)
+        details_layout.addLayout(actions)
 
-    # -- data ------------------------------------------------------------
+        self.manager = QSplitter(Qt.Orientation.Horizontal)
+        self.manager.setChildrenCollapsible(False)
+        self.manager.addWidget(self.engines)
+        self.manager.addWidget(details)
+        self.manager.setStretchFactor(0, 5)
+        self.manager.setStretchFactor(1, 6)
+        self.manager.setSizes([450, 550])
+        layout.addWidget(self.manager, 1)
+
+        self._select(None)
 
     def refresh(self) -> None:
+        self._check(tuple(self.registry))
+
+    def _verify_selected(self) -> None:
+        if self.selected_engine is not None:
+            self._check((self.selected_engine,))
+
+    def _check(self, names: tuple[str, ...]) -> None:
+        if self._checking or not names:
+            return
+        self._checking.update(names)
+        self._update_results()
+
         def work() -> dict[str, Any]:
-            from ..registry import all_engines
-
             report: dict[str, Any] = {}
-            for eng in all_engines(self.host.config):
+            for name in names:
+                engine = self.registry[name]
                 try:
-                    report[eng.name] = eng.preflight()
+                    report[name] = engine(self.host.config).preflight()
                 except Exception as exc:
-                    report[eng.name] = {"ready": False, "details": {"error": str(exc)}}
-            try:
-                findings = self.host.engine("findings").list()["findings"]
-            except Exception:
-                findings = []
-            return {"engines": report, "findings": findings}
+                    report[name] = {"ready": False, "details": {"error": str(exc) or type(exc).__name__}}
+                report[name]["purpose"] = engine.summary
+            return report
 
-        self.host.submit(work, on_result=self._fill,
-                         on_error=lambda e: self.host.status(f"Dashboard error: {e}", 8000))
+        self.host.submit(work, on_result=self._finish_checks, on_error=lambda error: self._finish_checks({
+            name: {"purpose": self.registry[name].summary, "details": {"error": str(error)}}
+            for name in names
+        }))
 
-    def _fill(self, data: dict) -> None:
-        report = data.get("engines", {})
-        findings = data.get("findings", [])
-        self._fill_table(report)
-        self._fill_charts(report, findings)
+    def _finish_checks(self, report: dict) -> None:
+        self.report.update(report)
+        self._checking.clear()
+        self._update_results()
 
-    def _fill_table(self, report: dict) -> None:
-        self.table.setRowCount(0)
-        ready = 0
-        for name, info in sorted(report.items()):
-            r = self.table.rowCount()
-            self.table.insertRow(r)
-            self.table.setItem(r, 0, QTableWidgetItem(name))
-            is_ready = bool(info.get("ready"))
-            ready += int(is_ready)
-            cell = QTableWidgetItem("Ready" if is_ready else "Not ready")
-            cell.setForeground(Qt.GlobalColor.darkGreen if is_ready else Qt.GlobalColor.darkRed)
-            self.table.setItem(r, 1, cell)
-            btn = QPushButton("i")
-            btn.setFixedWidth(26)
-            btn.setToolTip(f"Show {name} details")
-            btn.clicked.connect(lambda _=False, n=name, d=info: self._show_details(n, d))
-            self.table.setCellWidget(r, 2, btn)
-        self.table.resizeColumnsToContents()
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self._ready = (ready, len(report))
+    def _update_results(self) -> None:
+        states = [self._state(name) for name in self.report]
+        total = len(self.report)
+        ready = states.count("ready")
+        for index, text in enumerate((f"All ({total})", f"Ready ({ready})",
+                                      f"Configuration required ({states.count('missing')})")):
+            self.filters.button(index).setText(text)
+        self.refresh_button.setEnabled(not self._checking)
+        self._filter()
 
-    def _fill_charts(self, report: dict, findings: list[dict]) -> None:
-        sev = Counter(str(f.get("severity", "info")).lower() for f in findings)
-        # Ordered known severities first, then any extras that appeared.
-        ordered = [s for s in _SEV_ORDER if sev.get(s)]
-        ordered += [s for s in sev if s not in _SEV_ORDER]
-        sev_data = [(s.capitalize(), sev[s], _sev_color(s)) for s in ordered]
-        self.c_sev_bar.set_data(sev_data)
-        self.c_sev_donut.set_data(sev_data)
+    def _filter(self) -> None:
+        query = self.search.text().strip().casefold()
+        status = self.filters.checkedId()
+        visible = {}
+        self.engines.blockSignals(True)
+        self.engines.clear()
+        for name in dict.fromkeys((*_ENGINES, *sorted(self.report))):
+            if name not in self.report:
+                continue
+            info = self.report[name]
+            state = self._state(name)
+            title, subtitle, glyph = _engine_labels(name)
+            if (status == 1 and state != "ready") or (status == 2 and state != "missing"):
+                continue
+            if query and query not in f"{name} {title} {subtitle} {info.get('purpose', '')}".casefold():
+                continue
+            item = QListWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{title}, {_STATUS[state]}")
+            item.setSizeHint(QSize(0, 54))
+            self.engines.addItem(item)
+            self.engines.setItemWidget(item, self._engine_row(title, subtitle, glyph, state))
+            visible[name] = item
+        selected = visible.get(self._preferred_engine) or visible.get(self.selected_engine) or self.engines.item(0)
+        self.engines.setCurrentItem(selected)
+        self.engines.blockSignals(False)
+        self._select(selected)
 
-        src = Counter(str(f.get("source", "other")).lower() for f in findings)
-        src_data = [(s.upper(), n, _SOURCE_COLORS[i % len(_SOURCE_COLORS)])
-                    for i, (s, n) in enumerate(sorted(src.items()))]
-        self.c_source.set_data(src_data)
+    def _state(self, name: str) -> str:
+        if name in self._checking:
+            return "pending"
+        info = self.report[name]
+        if info.get("details", {}).get("error") or "ready" not in info:
+            return "error"
+        return "ready" if info["ready"] else "missing"
 
-        ready, total = getattr(self, "_ready", (0, 0))
-        self.c_engines.set_data([
-            ("Ready", ready, "#3fb950"),
-            ("Not ready", max(0, total - ready), "#e05561"),
-        ])
-        self.summary.setText(
-            f"<span style='color:#888'>{ready}/{total} engines ready"
-            f"  ·  {len(findings)} findings</span>"
+    def _engine_row(self, title: str, subtitle: str, glyph: str, state: str) -> QWidget:
+        widget = QWidget()
+        widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        row = QHBoxLayout(widget)
+        row.setContentsMargins(9, 4, 8, 4)
+        row.addWidget(self._engine_icon(glyph, 31, 18))
+        text = QVBoxLayout()
+        text.setSpacing(2)
+        text.addStretch()
+        name = QLabel(title)
+        name.setObjectName("engineRowTitle")
+        text.addWidget(name)
+        description = QLabel(subtitle)
+        description.setObjectName("engineMuted")
+        text.addWidget(description)
+        text.addStretch()
+        row.addLayout(text, 1)
+        row.addWidget(_badge(_STATUS[state], state),
+                      alignment=Qt.AlignmentFlag.AlignVCenter)
+        arrow = QLabel()
+        arrow.setPixmap(line_icon("chevron", "#8799b0").pixmap(14, 14))
+        row.addWidget(arrow)
+        return widget
+
+    @staticmethod
+    def _engine_icon(glyph: str, size: int, icon_size: int) -> QLabel:
+        icon = QLabel()
+        icon.setObjectName("engineTile")
+        icon.setFixedSize(size, size)
+        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon.setPixmap(line_icon(glyph, "#4389eb").pixmap(icon_size, icon_size))
+        return icon
+
+    def _choose_engine(self, item: QListWidgetItem | None, *_previous) -> None:
+        if item is not None:
+            self._preferred_engine = item.data(Qt.ItemDataRole.UserRole)
+        self._select(item)
+
+    def _select(self, item: QListWidgetItem | None) -> None:
+        while self.detail.count():
+            child = self.detail.takeAt(0).widget()
+            if child is not None:
+                child.hide()
+                child.deleteLater()
+        self.recheck.setEnabled(item is not None and not self._checking)
+        self.configure.setVisible(False)
+        self.instructions.setVisible(False)
+        if item is None:
+            self.detail.addWidget(QLabel("No matching engines."))
+            self.detail.addStretch()
+            return
+        name = item.data(Qt.ItemDataRole.UserRole)
+        self.selected_engine = name
+        info = self.report[name]
+        state = self._state(name)
+        details = info.get("details", {})
+        title, subtitle, glyph = _engine_labels(name)
+        heading = QWidget()
+        row = QHBoxLayout(heading)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self._engine_icon(glyph, 44, 24))
+        stack = QVBoxLayout()
+        label = QLabel(title)
+        label.setObjectName("engineDetailTitle")
+        label.setWordWrap(True)
+        stack.addWidget(label)
+        stack.addWidget(_badge(_STATUS[state], state), alignment=Qt.AlignmentFlag.AlignLeft)
+        row.addLayout(stack, 1)
+        self.detail.addWidget(heading)
+        self._detail_text("", subtitle or title)
+        self._detail_text("Capabilities", info.get("purpose") or "No capability description is registered.")
+        if state == "pending":
+            self._detail_text("Prerequisites", "Waiting for the current check to complete.")
+        elif state == "error":
+            self._detail_text("Preflight error", str(details.get("error") or "No readiness result was returned."))
+        else:
+            self._checks(name, details)
+            if state == "missing" and name in ENGINE_LABELS:
+                self._detail_text("Setup", "Review the engine settings and any missing prerequisites, then run Verify.")
+        self.detail.addStretch()
+        self.configure.setVisible(name in ENGINE_LABELS)
+        self.configure.setEnabled(not self._checking)
+        self.instructions.setVisible(
+            name in _SETUP and (state == "missing" or (name == "appdata" and details.get("adb") is None))
         )
 
-    def _show_details(self, name: str, info: dict) -> None:
-        dlg = QDialog(self)
-        dlg.setWindowTitle(f"{name} details")
-        dlg.setMinimumSize(520, 360)
-        v = QVBoxLayout(dlg)
-        ready = "Ready" if info.get("ready") else "Not ready"
-        v.addWidget(QLabel(f"<b>{name}</b>: {ready}"))
-        text = QPlainTextEdit()
-        text.setReadOnly(True)
-        text.setPlainText(json.dumps(info.get("details", info), indent=2, default=str))
-        v.addWidget(text, 1)
-        close = QPushButton("Close")
-        close.clicked.connect(dlg.accept)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        row.addWidget(close)
-        v.addLayout(row)
-        dlg.exec()
+    def _detail_text(self, heading: str, text: str) -> None:
+        if heading:
+            label = QLabel(heading)
+            label.setObjectName("engineSection")
+            self.detail.addWidget(label)
+        content = QLabel(text)
+        content.setTextFormat(Qt.TextFormat.PlainText)
+        content.setWordWrap(True)
+        self.detail.addWidget(content)
+
+    def _checks(self, name: str, details: dict) -> None:
+        checks = [(label, details[key]) for key, label in _CHECKS.get(name, {}).items() if key in details]
+        checks.extend((str(dependency), False) for dependency in details.get("missing_python_dependencies", ())
+                      if dependency != "mobsf")
+        if not checks:
+            self._detail_text("Prerequisites", "This engine does not report individual prerequisite checks.")
+            return
+        heading = QLabel("Prerequisites")
+        heading.setObjectName("engineSection")
+        self.detail.addWidget(heading)
+        for label, value in checks:
+            panel = QFrame()
+            panel.setObjectName("engineCheck")
+            row = QHBoxLayout(panel)
+            row.setContentsMargins(9, 6, 9, 6)
+            column = QVBoxLayout()
+            check = QLabel(label)
+            check.setObjectName("engineRowTitle")
+            column.addWidget(check)
+            if isinstance(value, str):
+                detected = QLabel(value)
+                detected.setTextFormat(Qt.TextFormat.PlainText)
+                detected.setObjectName("engineMuted")
+                detected.setWordWrap(True)
+                column.addWidget(detected)
+            row.addLayout(column, 1)
+            row.addWidget(_badge("Detected" if value else "Not detected", "ready" if value else "missing"),
+                          alignment=Qt.AlignmentFlag.AlignVCenter)
+            self.detail.addWidget(panel)
+
+    def _configure_selected(self) -> None:
+        name = self.selected_engine
+        if name in ENGINE_LABELS:
+            self.host.open_engine_settings(name)
+
+    def _show_instructions(self) -> None:
+        name = self.selected_engine
+        if name in _SETUP:
+            QMessageBox.information(self.content, f"{_engine_labels(name)[0]} setup", _SETUP[name])

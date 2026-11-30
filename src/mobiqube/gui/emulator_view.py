@@ -21,10 +21,12 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFileDialog,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QListWidget,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -34,6 +36,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..engines.emulator import CURATED_MODULES
+from .form_scroll import FormScrollArea
 
 # Friendly names for the activity line.
 _STEP_TITLES = {
@@ -67,6 +70,7 @@ class EmulatorView(QWidget):
         self._last_output = 0.0
         self._log_pos = 0
         self._build()
+        self.apply_config_defaults()
         self._load_existing_log()
 
         self._tail_timer = QTimer(self)
@@ -78,29 +82,54 @@ class EmulatorView(QWidget):
     # -- layout ----------------------------------------------------------
 
     def _build(self) -> None:
-        lay = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = self.scroll = FormScrollArea()
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        body = QWidget()
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
+        lay = QVBoxLayout(body)
         lay.setContentsMargins(8, 8, 8, 8)
+        connected = QGroupBox("Connected Android devices")
+        connected_layout = QHBoxLayout(connected)
+        self.connected_devices = QListWidget()
+        self.device_rows: tuple = ()
+        self.connected_devices.setAccessibleName("Connected Android devices")
+        self.connected_devices.setFixedHeight(58)
+        self.connected_devices.addItem("Checking devices…")
+        connected_layout.addWidget(self.connected_devices, 1)
+        refresh_devices = QPushButton("Refresh")
+        refresh_devices.clicked.connect(self.host._refresh_connection)
+        connected_layout.addWidget(refresh_devices, alignment=Qt.AlignmentFlag.AlignTop)
+        screen = QPushButton("Show Screen")
+        screen.clicked.connect(lambda: self.host.screen_dock.show())
+        connected_layout.addWidget(screen, alignment=Qt.AlignmentFlag.AlignTop)
+        lay.addWidget(connected)
+        controls = QVBoxLayout()
+        lay.addLayout(controls)
 
+        prerequisites = QGroupBox("Prerequisites")
+        preflight = QHBoxLayout(prerequisites)
         intro = QLabel(
-            "<b>Android emulator</b>: the same emulator Android Studio uses. "
-            "<b>Launch</b> opens it in its own window, where you see and use the phone. "
-            "First run downloads the Android SDK and a system image (a few GB). Needs "
-            "virtualization: <b>KVM</b> on Linux, <b>WHPX</b> or <b>HAXM</b> on Windows, "
-            "<b>Hypervisor.framework</b> on macOS."
+            "The Android emulator requires hardware virtualization. "
+            "Creating the first device downloads the Android SDK and a system image."
         )
-        intro.setTextFormat(Qt.TextFormat.RichText)
         intro.setWordWrap(True)
-        lay.addWidget(intro)
+        preflight.addWidget(intro, 1)
+        check = QPushButton("Check Virtualization")
+        check.clicked.connect(lambda: self._run("accel_check"))
+        preflight.addWidget(check)
+        controls.addWidget(prerequisites)
 
         # 1. Virtual device
-        dev = QGroupBox("1. Virtual device")
+        dev = QGroupBox("Virtual Device")
         grid = QGridLayout(dev)
         grid.addWidget(QLabel("API level:"), 0, 0)
         self.api = QComboBox()
         # API 7 (Android 2.1) .. 35 (Android 15). Not every level has every
         # image/ABI; setup picks the closest one that exists and says so.
         self.api.addItems([str(i) for i in range(7, 36)])
-        self.api.setCurrentText("33")
         grid.addWidget(self.api, 0, 1)
         grid.addWidget(QLabel("Image:"), 0, 2)
         self.image = QComboBox()
@@ -119,10 +148,10 @@ class EmulatorView(QWidget):
         create_btn.clicked.connect(lambda: self._run("setup"))
         grid.addWidget(create_btn, 0, 8)
         self._busy_buttons += [list_btn, create_btn]
-        lay.addWidget(dev)
+        controls.addWidget(dev)
 
         # 2. Run
-        run_box = QGroupBox("2. Run")
+        run_box = QGroupBox("Run")
         rlay = QHBoxLayout(run_box)
         launch = QPushButton("Launch emulator")
         launch.setObjectName("primary")
@@ -132,16 +161,12 @@ class EmulatorView(QWidget):
         stop.clicked.connect(lambda: self._run("stop"))
         status = QPushButton("Status")
         status.clicked.connect(lambda: self._run("status"))
-        check = QPushButton("Check PC support")
-        check.setToolTip("Check that hardware virtualization is available for the emulator")
-        check.clicked.connect(lambda: self._run("accel_check"))
         rlay.addWidget(launch)
         rlay.addWidget(stop)
         rlay.addWidget(status)
-        rlay.addWidget(check)
         rlay.addStretch(1)
         self._busy_buttons.append(launch)
-        lay.addWidget(run_box)
+        controls.addWidget(run_box)
 
         # Activity + progress
         act = QGroupBox("Activity")
@@ -155,10 +180,10 @@ class EmulatorView(QWidget):
         self.progress.setTextVisible(False)
         self.progress.setMaximumHeight(14)
         alay.addWidget(self.progress)
-        lay.addWidget(act)
+        controls.addWidget(act)
 
         # Live log
-        log_box = QGroupBox("Live log")
+        log_box = QGroupBox("Live Log")
         llay = QVBoxLayout(log_box)
         bar = QHBoxLayout()
         self.log_label = QLabel(f"<code>{self._log_path()}</code>")
@@ -229,12 +254,47 @@ class EmulatorView(QWidget):
         adv.addLayout(mrow)
         self.advanced.setVisible(False)
         lay.addWidget(self.advanced)
+        scroll.protect_editors(body)
 
     def _toggle_advanced(self, on: bool) -> None:
         self.advanced.setVisible(on)
         self.adv_toggle.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
 
     # -- running steps ---------------------------------------------------
+
+    def apply_config_defaults(self) -> None:
+        config = self.host.config.emulator
+        self.api.setCurrentText(str(config.api_level))
+        self.image.setCurrentText(config.image_type)
+        self.abi.setCurrentText(config.abi)
+        self.headless.setChecked(config.headless)
+
+    def show_devices(self, devices, error: str | None) -> None:
+        selected_row = self.connected_devices.currentRow()
+        serial = self.device_rows[selected_row][1] if 0 <= selected_row < len(self.device_rows) else None
+        self.device_rows = tuple(devices) if not error else ()
+        self.connected_devices.clear()
+        if error:
+            self.connected_devices.addItem(error)
+        elif self.device_rows:
+            for kind, device_serial, model, state in self.device_rows:
+                self.connected_devices.addItem(" · ".join(part for part in (kind, device_serial, model, state) if part))
+                if device_serial == serial:
+                    self.connected_devices.setCurrentRow(self.connected_devices.count() - 1)
+        else:
+            self.connected_devices.addItem("No Android devices detected.")
+
+    def focus_device(self, serial: str) -> None:
+        for row, (_kind, device_serial, _model, _state) in enumerate(self.device_rows):
+            if device_serial == serial:
+                self.connected_devices.setCurrentRow(row)
+                self.scroll.ensureWidgetVisible(self.connected_devices)
+                self.connected_devices.setFocus()
+                return
+
+    def focus_emulator(self) -> None:
+        self.scroll.ensureWidgetVisible(self.api)
+        self.api.setFocus()
 
     def _apply_cfg(self) -> None:
         c = self.host.config.emulator
@@ -260,7 +320,7 @@ class EmulatorView(QWidget):
         self._next_id += 1
         self._steps[sid] = (title, time.monotonic())
         self._last_output = time.monotonic()
-        self.output.appendPlainText(f"\n▶ {title}")
+        self.output.appendPlainText(f"\n{title}")
         self.progress.setRange(0, 0)  # busy animation
         for b in self._busy_buttons:
             b.setEnabled(False)
@@ -273,10 +333,10 @@ class EmulatorView(QWidget):
         title, started = self._steps.pop(sid, ("step", time.monotonic()))
         secs = int(time.monotonic() - started)
         if error:
-            self.output.appendPlainText(f"✖ {title} failed after {_fmt(secs)}: {error}")
+            self.output.appendPlainText(f"{title} failed after {_fmt(secs)}: {error}")
         else:
             self.output.appendPlainText(json.dumps(result, indent=2, default=str))
-            self.output.appendPlainText(f"✔ {title} finished in {_fmt(secs)}")
+            self.output.appendPlainText(f"{title} finished in {_fmt(secs)}")
         if self._steps:
             self._update_activity()
         else:

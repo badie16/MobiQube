@@ -6,34 +6,56 @@ macOS. The stored preference is ``"light"``, ``"dark"`` or ``"system"``
 """
 from __future__ import annotations
 
-from PyQt6.QtGui import QColor, QPalette
-from PyQt6.QtWidgets import QApplication, QStyleFactory, QTableWidgetItem
+import os
+from pathlib import Path
+
+from PyQt6.QtCore import QRect, QSize, Qt
+from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPalette
+from PyQt6.QtWidgets import (
+    QApplication,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleFactory,
+    QStyleOptionViewItem,
+    QTableWidgetItem,
+)
 
 THEMES: tuple[str, ...] = ("light", "dark", "system")
+DEFAULT_MODE = "dark"
 
 LIGHT = {
-    "window": "#f0f0f0",
+    "window": "#f7f8fb",
     "base": "#ffffff",
-    "alt": "#f7f7f7",
-    "text": "#1a1a1a",
-    "dim": "#6e7781",
-    "button": "#e9ecef",
-    "accent": "#0a64ad",
+    "alt": "#f2f4f8",
+    "text": "#242935",
+    "dim": "#525966",
+    "button": "#e9edf4",
+    "accent": "#356cd4",
     "accent_text": "#ffffff",
-    "border": "#a0a0a0",
-    "grid": "#d4d4d4",
+    "border": "#d5dbe5",
+    "grid": "#e3e7ef",
+    "sidebar": "#eef1f5",
+    "selection": "#d6e4ff",
+    "selection_text": "#192c54",
+    "field_border": "#bbc4d3",
+    "link": "#2559b7",
 }
 DARK = {
-    "window": "#1f2226",
-    "base": "#15181c",
-    "alt": "#1b1e22",
-    "text": "#e6edf3",
-    "dim": "#8a9099",
-    "button": "#2a2e34",
-    "accent": "#1a86d0",
+    "window": "#1e1f22",
+    "base": "#242629",
+    "alt": "#222326",
+    "text": "#dfe1e7",
+    "dim": "#a4aab5",
+    "button": "#33373e",
+    "accent": "#3d7bf0",
     "accent_text": "#ffffff",
-    "border": "#3a3f46",
-    "grid": "#30353c",
+    "border": "#191a1c",
+    "grid": "#2c2e32",
+    "sidebar": "#282a2d",
+    "selection": "#293c66",
+    "selection_text": "#f2f5fb",
+    "field_border": "#454b55",
+    "link": "#75a7f8",
 }
 
 # Severity colours chosen to read on both light and dark backgrounds.
@@ -69,6 +91,43 @@ class SeverityItem(QTableWidgetItem):
         return self.text() < other.text()
 
 
+class StatusBadge(QStyledItemDelegate):
+    """Draw status text as a pill while preserving native row selection."""
+
+    def __init__(self, table, tones: dict[str, tuple[str, str]]) -> None:
+        super().__init__(table)
+        self.tones = tones
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt override
+        size = super().sizeHint(option, index)
+        return QSize(size.width() + 22, max(size.height(), 29))
+
+    def paint(self, painter, option, index) -> None:
+        cell = QStyleOptionViewItem(option)
+        self.initStyleOption(cell, index)
+        tone = self.tones.get(cell.text)
+        if not tone:
+            super().paint(painter, option, index)
+            return
+        text, cell.text = cell.text, ""
+        cell.widget.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, cell, painter, cell.widget)
+        width = min(cell.fontMetrics.horizontalAdvance(text) + 16, cell.rect.width() - 12)
+        height = cell.fontMetrics.height() + 4
+        rect = QRect(cell.rect.left() + 6, cell.rect.center().y() - height // 2, width, height)
+        dark = cell.palette.color(QPalette.ColorRole.Window).lightness() < 128
+        foreground = QColor(tone[0] if dark else tone[1])
+        tint = QColor(foreground)
+        tint.setAlpha(40)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(tint)
+        painter.drawRoundedRect(rect, height / 2, height / 2)
+        painter.setPen(foreground)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
+
+
 def resolve_mode(mode: str, app: QApplication) -> str:
     if mode != "system":
         return mode if mode in ("light", "dark") else "light"
@@ -82,52 +141,247 @@ def resolve_mode(mode: str, app: QApplication) -> str:
 
 
 def _stylesheet(c: dict[str, str]) -> str:
+    if c is DARK:
+        home_bg, home_sidebar, home_tile = "#1e2024", "#2b2d31", "#2b2e34"
+        home_text, home_muted = "#e6e9ef", "#a0a6b1"
+        home_link, home_selected, home_focus = "#6d9cf0", "#2f4a86", "#3d7bf0"
+    else:
+        home_bg, home_sidebar, home_tile = "#f7f8fb", "#eef1f5", "#e9edf4"
+        home_text, home_muted = "#242935", "#525966"
+        home_link, home_selected, home_focus = "#2559b7", "#d6e4ff", "#356cd4"
+    ready_bg, ready_fg = ("#213c2e", "#9bddaf") if c is DARK else ("#dff3e4", "#185e2d")
+    missing_bg, missing_fg = ("#44351e", "#ffd486") if c is DARK else ("#fff0d1", "#795000")
+    error_bg, error_fg = ("#492c33", "#ffadb4") if c is DARK else ("#fae1e4", "#9c2534")
+    tool_border = "#a6adba" if c is DARK else "#657083"
     return f"""
 QMainWindow, QDialog {{ background: {c["window"]}; }}
-QWidget {{ font-size: 12px; }}
-QMenuBar, QToolBar, QStatusBar {{ background: {c["window"]}; }}
-QMenuBar::item:selected, QMenu::item:selected {{ background: {c["accent"]}; color: {c["accent_text"]}; }}
+QDialog#workspaceToolWindow {{ border: 1px solid {tool_border}; }}
+QWidget {{ font-size: 13px; }}
+QFrame#workspaceSidebar {{ background: {c["sidebar"]}; border-right: 1px solid {c["border"]}; }}
+QLabel#workspaceBrand {{ color: {c["text"]}; font-size: 18px; font-weight: 700; }}
+QLabel#navigationSection {{ color: {c["dim"]}; font-size: 10px; font-weight: 700; }}
+QFrame#comparisonMetric {{
+    background: {c["base"]}; border: 1px solid {c["border"]}; border-radius: 6px;
+}}
+QPushButton#targetLink {{
+    border: 0; background: transparent; text-align: left; padding: 2px 4px;
+}}
+QPushButton#targetLink:hover {{ background: {c["alt"]}; }}
+QLabel#comparisonCount {{ font-size: 24px; font-weight: 700; color: {c["text"]}; }}
+QLabel#comparisonLabel {{ font-weight: 600; color: {c["dim"]}; }}
+QListWidget#apkSections::item {{ padding: 5px 9px; }}
+QListWidget#apkSections::item:selected {{
+    color: {c["selection_text"]}; background: {c["selection"]};
+}}
+QFrame#workspaceRail, QTabBar#workspaceDocuments {{ background: {c["sidebar"]}; }}
+QWidget#sessionToolBar {{ background: {c["sidebar"]}; border-top: 1px solid {c["border"]}; }}
+QFrame#workspaceRail {{ border: 1px solid {c["border"]}; }}
+QToolButton#railButton {{
+    background: transparent; border: 1px solid transparent; border-radius: 5px;
+    padding: 4px; min-width: 19px; min-height: 19px;
+}}
+QToolButton#railButton:hover, QToolButton#railButton:checked {{ background: {c["selection"]}; }}
+QToolButton#railButton:focus {{ border-color: {c["accent"]}; }}
+QToolButton#railButton::menu-indicator {{ image: none; width: 0; }}
+QLabel#projectHeading {{ font-size: 14px; font-weight: 700; padding: 0 2px 5px; }}
+QTreeWidget#contextNavigation, QTreeView#contextFiles {{
+    background: {c["sidebar"]}; border: 0; outline: 0;
+}}
+QTreeWidget#contextNavigation::item, QTreeView#contextFiles::item {{ min-height: 21px; }}
+QTreeWidget#contextNavigation::item:hover, QTreeView#contextFiles::item:hover {{
+    background: {c["alt"]};
+}}
+QTreeWidget#contextNavigation::item:selected, QTreeView#contextFiles::item:selected {{
+    background: {c["selection"]}; color: {c["text"]};
+}}
+QLabel#contextNotice {{ font-size: 11px; padding: 2px; }}
+QLabel#editorHint, QLabel#workspaceBreadcrumb {{ color: {c["dim"]}; }}
+QToolButton#topIcon {{
+    background: transparent; border: 1px solid transparent; border-radius: 4px;
+    padding: 3px; min-width: 19px; min-height: 19px;
+}}
+QToolButton#topIcon::menu-indicator {{ image: none; width: 0; }}
+QToolButton#topIcon:enabled:hover {{ background: {c["button"]}; }}
+QToolButton#topIcon:focus {{ border-color: {c["accent"]}; }}
+QToolButton#windowControl, QToolButton#windowClose {{
+    border: 0; border-radius: 3px; background: transparent;
+    min-width: 30px; min-height: 25px;
+}}
+QToolButton#windowControl:hover {{ background: {c["button"]}; }}
+QToolButton#windowClose:hover {{ background: #df1c2e; }}
+QToolButton#windowClose:pressed {{ background: #a80f20; }}
+QToolButton#windowControl:focus, QToolButton#windowClose:focus {{ border: 1px solid {c["accent"]}; }}
+QLabel#reportSectionHeading {{
+    background: {c["base"]}; font-weight: 600; padding: 5px 8px;
+    border-bottom: 1px solid {c["border"]};
+}}
+QTabBar#workspaceDocuments::tab {{ padding: 7px 10px; }}
+QLabel#workspaceEmpty {{ color: {c["dim"]}; border: 1px solid {c["grid"]}; border-radius: 7px; }}
+QPushButton#workspaceNav {{
+    text-align: left; color: {c["text"]}; background: transparent;
+    border: 1px solid transparent; padding: 5px 8px; border-radius: 5px;
+}}
+QPushButton#workspaceNav:checked {{
+    color: {c["selection_text"]}; background: {c["selection"]}; font-weight: 600;
+}}
+QPushButton#workspaceNav:!checked:hover {{
+    color: {c["text"]}; background: {c["button"]};
+}}
+QPushButton#workspaceNav:focus {{ border-color: {c["accent"]}; }}
+QTabWidget#workspacePages::pane {{ border: none; background: {c["window"]}; }}
+QTabWidget#workspacePages[homeMode="true"]::pane {{ border: none; background: {home_bg}; }}
+QFrame#workspaceSidebar[homeMode="true"] {{ background: {home_sidebar}; border: 0; }}
+QFrame#workspaceSidebar[homeMode="true"] QLabel#workspaceBrand {{ color: {home_text}; }}
+QFrame#workspaceSidebar[homeMode="true"] QPushButton#workspaceNav {{
+    color: {home_text}; padding: 7px 12px; border: 0; border-radius: 5px;
+}}
+QFrame#workspaceSidebar[homeMode="true"] QPushButton#workspaceNav:hover {{
+    background: {home_tile};
+}}
+QFrame#workspaceSidebar[homeMode="true"] QPushButton#workspaceNav:checked {{
+    background: {home_selected}; color: {home_text}; font-weight: 600;
+}}
+QLabel#homeVersion {{ color: {home_muted}; font-size: 11px; }}
+QFrame#welcomeFooter {{ border-top: 1px solid {c["grid"]}; }}
+QLabel#welcomePageTitle {{ font-size: 21px; font-weight: 600; padding: 16px 14px 6px; }}
+QListWidget#settingsNavigation {{
+    background: {c["sidebar"]}; border: 1px solid {c["grid"]}; border-radius: 5px; padding: 4px;
+}}
+QListWidget#settingsNavigation::item {{ padding: 7px 9px; margin: 1px; border-radius: 4px; }}
+QListWidget#settingsNavigation::item:selected {{ background: {c["selection"]}; color: {c["selection_text"]}; }}
+QListWidget#settingsNavigation::item:!selected:hover {{ background: {c["button"]}; }}
+QLabel#settingsSectionTitle {{ font-size: 16px; font-weight: 700; padding-bottom: 4px; }}
+QLabel#settingsHint {{ color: {c["dim"]}; }}
+QLabel#enginePageTitle {{ font-size: 24px; font-weight: 700; }}
+QLabel#engineDetailTitle {{ font-size: 19px; font-weight: 700; }}
+QLabel#engineRowTitle, QLabel#engineSection {{ font-weight: 700; }}
+QLabel#engineSection {{ border: 0; border-top: 1px solid {c["grid"]}; padding: 8px 0 0; }}
+QLabel#engineMuted {{ color: {c["dim"]}; }}
+QListWidget#engineList, QFrame#enginePanel {{
+    background: {c["base"]}; border: 1px solid {c["grid"]}; border-radius: 7px;
+}}
+QListWidget#engineList::item {{ border-bottom: 1px solid {c["grid"]}; margin: 0 3px; }}
+QListWidget#engineList::item:selected {{ background: {c["selection"]}; border-radius: 5px; }}
+QListWidget#engineList::item:!selected:hover {{ background: {c["alt"]}; }}
+QFrame#engineCheck {{
+    background: {c["alt"]}; border: 1px solid {c["grid"]}; border-radius: 5px;
+}}
+QScrollArea#engineDetailScroll, QWidget#engineDetailViewport, QWidget#engineDetailBody {{
+    background: {c["base"]}; border: 0; border-radius: 6px;
+}}
+QLabel#engineTile {{ background: {c["sidebar"]}; border-radius: 7px; }}
+QLabel#engineBadge {{ border-radius: 8px; padding: 2px 7px; font-size: 11px; }}
+QLabel#engineBadge[tone="ready"] {{ background: {ready_bg}; color: {ready_fg}; }}
+QLabel#engineBadge[tone="missing"] {{ background: {missing_bg}; color: {missing_fg}; }}
+QLabel#engineBadge[tone="error"] {{ background: {error_bg}; color: {error_fg}; }}
+QLabel#engineBadge[tone="pending"] {{ background: {c["selection"]}; color: {c["selection_text"]}; }}
+QPushButton#engineFilter:checked {{
+    background: {c["selection"]}; color: {c["selection_text"]}; border-color: {c["accent"]};
+}}
+QToolButton#homeShortcut {{ border: 0; padding: 4px; background: transparent; }}
+QToolButton#homeShortcut:hover {{ background: {home_tile}; }}
+QWidget#homeSurface, QScrollArea#workspaceHome {{ background: {home_bg}; }}
+QLabel#welcomeTitle {{ color: {home_text}; font-size: 29px; font-weight: 600; }}
+QLabel#welcomeDescription {{ color: {home_muted}; font-size: 13px; }}
+QLabel#homeSection, QLabel#homeActionLabel {{ color: {home_text}; font-weight: 600; }}
+QPushButton#homeAction {{
+    background: {home_tile}; border: 1px solid transparent; border-radius: 8px;
+    padding: 0; min-height: 54px; max-height: 54px;
+}}
+QPushButton#homeAction[defaultAction="true"], QPushButton#homeAction:hover,
+QPushButton#homeAction:focus {{ border: 1px solid {home_focus}; }}
+QPushButton#homeRecent {{
+    text-align: left; color: {home_link}; font-family: monospace; text-decoration: underline;
+    background: transparent; border: 1px solid transparent; padding: 2px 4px;
+}}
+QPushButton#homeRecent:hover, QPushButton#homeRecent:focus {{
+    background: {home_tile}; border-color: {home_focus};
+}}
+QPushButton#engineDetails {{ padding: 2px; min-height: 15px; }}
+QTextBrowser#findingDetails {{
+    padding: 9px;
+    background: {c["base"]}; border: 1px solid {c["border"]};
+}}
+QSplitter::handle {{ background: {c["border"]}; }}
+QSplitter::handle:hover {{ background: {c["accent"]}; }}
+QMenuBar, QToolBar, QStatusBar {{ background: {c["sidebar"]}; }}
+QMenuBar {{ border-bottom: 1px solid {c["border"]}; padding: 2px 5px; }}
+QMenuBar::item {{ padding: 4px 8px; }}
+QMenuBar#workspaceMenuBar {{ spacing: 2px; padding: 2px 4px; }}
+QMenuBar#workspaceMenuBar::item {{ padding: 4px 5px; }}
+QMenuBar::item:selected, QMenu::item:selected {{
+    background: {c["selection"]}; color: {c["selection_text"]};
+}}
 QMenu {{ background: {c["base"]}; border: 1px solid {c["border"]}; }}
 QToolBar {{ border-bottom: 1px solid {c["border"]}; spacing: 3px; padding: 3px; }}
 QStatusBar {{ border-top: 1px solid {c["border"]}; }}
-QStatusBar QLabel {{ padding: 0 8px; }}
+QStatusBar::item {{ border: 0; }}
+QStatusBar QLabel {{ padding: 0; font-size: 12px; }}
+QProgressBar#workspaceProgress {{ background: {c["field_border"]}; border: 0; border-radius: 2px; }}
+QToolButton#dismissStatus {{
+    background: transparent; border: 0; border-radius: 3px; padding: 1px;
+}}
+QToolButton#dismissStatus:hover {{ background: {c["button"]}; }}
 QGroupBox {{
     border: 1px solid {c["border"]}; border-radius: 3px; margin-top: 10px; padding-top: 8px;
-    background: {c["window"]}; font-weight: 600;
+    background: {c["base"]}; font-weight: 600;
 }}
-QGroupBox::title {{ subcontrol-origin: margin; left: 8px; padding: 0 4px; color: {c["accent"]}; }}
+QGroupBox::title {{ subcontrol-origin: margin; left: 8px; padding: 0 4px; color: {c["text"]}; }}
 QTabWidget::pane {{ border: 1px solid {c["border"]}; background: {c["base"]}; }}
 QTabBar::tab {{
-    background: {c["window"]}; border: 1px solid {c["border"]}; border-bottom: none;
-    padding: 5px 12px; margin-right: 1px; color: {c["dim"]};
+    background: {c["sidebar"]}; border: none; border-bottom: 2px solid transparent;
+    padding: 6px 12px; color: {c["dim"]};
 }}
-QTabBar::tab:selected {{ background: {c["base"]}; color: {c["text"]}; }}
+QTabBar::tab:selected {{ border-bottom-color: {c["accent"]}; color: {c["text"]}; }}
+QTabBar::tab:hover {{ background: {c["button"]}; color: {c["text"]}; }}
 QTableView, QTreeView, QListView, QPlainTextEdit, QTextEdit, QLineEdit {{
     background: {c["base"]}; border: 1px solid {c["border"]}; color: {c["text"]};
 }}
-QTableView {{ gridline-color: {c["grid"]}; alternate-background-color: {c["alt"]};
-    selection-background-color: {c["accent"]}; selection-color: {c["accent_text"]}; }}
+QTableView {{ background: {c["window"]}; gridline-color: {c["grid"]};
+    alternate-background-color: {c["alt"]}; }}
+QAbstractItemView {{ selection-background-color: {c["selection"]};
+    selection-color: {c["selection_text"]}; }}
+QTableView::item {{ padding: 3px 6px; }}
 QHeaderView::section {{
-    background: {c["button"]}; color: {c["text"]}; border: none;
-    border-right: 1px solid {c["border"]}; border-bottom: 1px solid {c["border"]};
-    padding: 4px 6px; font-weight: 600;
+    background: {c["base"]}; color: {c["dim"]}; border: none;
+    border-bottom: 1px solid {c["border"]}; padding: 6px 8px; font-weight: 600;
 }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border-color: {c["accent"]}; }}
-QComboBox, QSpinBox {{ background: {c["base"]}; border: 1px solid {c["border"]};
+QLineEdit {{ border: 1px solid {c["field_border"]}; border-radius: 5px; padding: 5px 7px; }}
+QComboBox, QSpinBox {{ background: {c["base"]}; border: 1px solid {c["field_border"]};
     border-radius: 4px; padding: 3px 6px; color: {c["text"]}; }}
 QComboBox QAbstractItemView {{ background: {c["base"]}; border: 1px solid {c["border"]};
-    selection-background-color: {c["accent"]}; selection-color: {c["accent_text"]}; }}
-QPushButton {{ background: {c["button"]}; border: 1px solid {c["border"]};
+    selection-background-color: {c["selection"]}; selection-color: {c["selection_text"]}; }}
+QPushButton {{ background: {c["button"]}; border: 1px solid {c["field_border"]};
     border-radius: 4px; padding: 4px 12px; min-height: 20px; color: {c["text"]}; }}
-QPushButton:hover {{ border-color: {c["accent"]}; }}
+QPushButton:hover, QPushButton:focus {{ border-color: {c["accent"]}; }}
 QPushButton:disabled {{ color: {c["dim"]}; }}
 QPushButton#primary {{ background: {c["accent"]}; color: {c["accent_text"]};
     border-color: {c["accent"]}; font-weight: 600; }}
 QPushButton#primary:disabled {{ background: {c["button"]}; color: {c["dim"]};
     border-color: {c["border"]}; }}
-QPlainTextEdit, QTextEdit {{ font-family: Consolas, 'DejaVu Sans Mono', monospace; }}
-QScrollBar:vertical {{ background: {c["window"]}; width: 12px; }}
-QScrollBar::handle:vertical {{ background: {c["border"]}; border-radius: 5px; min-height: 24px; }}
+QPlainTextEdit {{ font-family: monospace; }}
+QPlainTextEdit#comparisonDetails, QPlainTextEdit#apkRowDetails {{ font-family: sans-serif; padding: 9px; }}
+QProgressBar {{
+    background: {c["base"]}; border: 1px solid {c["field_border"]}; border-radius: 3px;
+    text-align: center; color: {c["text"]};
+}}
+QProgressBar::chunk {{ background: {c["accent"]}; border-radius: 2px; }}
+QScrollBar {{ background: {c["window"]}; border: 0; margin: 0; }}
+QScrollBar:vertical {{ width: 10px; }}
+QScrollBar:horizontal {{ height: 10px; }}
+QScrollBar::handle {{
+    background: {c["field_border"]}; border: 0; border-radius: 3px;
+    margin: 2px;
+}}
+QScrollBar::handle:vertical {{ min-height: 32px; }}
+QScrollBar::handle:horizontal {{ min-width: 32px; }}
+QScrollBar::handle:hover {{ background: {c["dim"]}; }}
+QScrollBar::handle:pressed {{ background: {c["accent"]}; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; border: 0; }}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; border: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+QAbstractScrollArea::corner {{ background: {c["window"]}; }}
 QDockWidget::title {{ background: {c["button"]}; padding: 4px; }}
 """
 
@@ -138,6 +392,13 @@ def apply(app: QApplication, mode: str = "light") -> str:
     c = DARK if resolved == "dark" else LIGHT
     if "Fusion" in QStyleFactory.keys():
         app.setStyle(QStyleFactory.create("Fusion"))
+    windows = os.environ.get("SYSTEMROOT")
+    if windows and not QFontDatabase.families():
+        fonts = Path(windows) / "Fonts"
+        font_id = QFontDatabase.addApplicationFont(str(fonts / "segoeui.ttf"))
+        if font_id >= 0:
+            QFontDatabase.addApplicationFont(str(fonts / "segoeuib.ttf"))
+            app.setFont(QFont(QFontDatabase.applicationFontFamilies(font_id)[0]))
 
     pal = QPalette()
     pal.setColor(QPalette.ColorRole.Window, QColor(c["window"]))
@@ -150,9 +411,9 @@ def apply(app: QApplication, mode: str = "light") -> str:
     pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(c["dim"]))
     pal.setColor(QPalette.ColorRole.Button, QColor(c["button"]))
     pal.setColor(QPalette.ColorRole.ButtonText, QColor(c["text"]))
-    pal.setColor(QPalette.ColorRole.Highlight, QColor(c["accent"]))
-    pal.setColor(QPalette.ColorRole.HighlightedText, QColor(c["accent_text"]))
-    pal.setColor(QPalette.ColorRole.Link, QColor(c["accent"]))
+    pal.setColor(QPalette.ColorRole.Highlight, QColor(c["selection"]))
+    pal.setColor(QPalette.ColorRole.HighlightedText, QColor(c["selection_text"]))
+    pal.setColor(QPalette.ColorRole.Link, QColor(c["link"]))
     for role in (
         QPalette.ColorRole.WindowText,
         QPalette.ColorRole.Text,

@@ -7,6 +7,7 @@ free so it works on every results table (SAST tables, Findings, dashboard).
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QAction, QGuiApplication
@@ -105,7 +106,7 @@ def install_copy_menu(table: QTableWidget, status=None) -> None:
     table.customContextMenuRequested.connect(show)
 
 
-def filter_table(table: QTableWidget, text: str) -> int:
+def filter_table(table: QTableWidget, text: str, include_row: Callable[[int], bool] | None = None) -> int:
     """Hide rows that do not contain ``text`` (case-insensitive). Returns shown count."""
     needle = text.lower().strip()
     shown = 0
@@ -115,6 +116,7 @@ def filter_table(table: QTableWidget, text: str) -> int:
         else:
             match = any(needle in _cell(table, r, c).lower()
                         for c in range(table.columnCount()))
+        match = match and (include_row is None or include_row(r))
         table.setRowHidden(r, not match)
         shown += int(match)
     return shown
@@ -127,6 +129,7 @@ class SearchBar(QWidget):
         super().__init__()
         self._table = table
         self._status = status
+        self._include_row = None
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(QLabel("Filter:"))
@@ -139,9 +142,13 @@ class SearchBar(QWidget):
         lay.addWidget(self.count)
 
     def _apply(self, text: str) -> None:
-        shown = filter_table(self._table, text)
+        shown = filter_table(self._table, text, self._include_row)
         total = self._table.rowCount()
-        self.count.setText(f"{shown}/{total}" if text.strip() else "")
+        self.count.setText(f"{shown}/{total}" if text.strip() or self._include_row else "")
+
+    def set_row_filter(self, include_row: Callable[[int], bool] | None) -> None:
+        self._include_row = include_row
+        self.refresh()
 
     def refresh(self) -> None:
         """Re-apply the current filter (call after the table is repopulated)."""

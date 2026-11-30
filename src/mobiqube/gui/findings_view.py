@@ -6,9 +6,10 @@ generates a report in PDF / HTML / XLSX / CSV / JSON / Markdown.
 """
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -64,10 +65,14 @@ class _AddDialog(QDialog):
 
 
 class FindingsView(QWidget):
+    sourcesChanged = pyqtSignal()
+
     def __init__(self, host) -> None:
         super().__init__()
         self.host = host
         self._sorted_once = False
+        self.source_counts: Counter[str] = Counter()
+        self.source_filter: str | None = None
         self._build()
 
     def _build(self) -> None:
@@ -95,6 +100,7 @@ class FindingsView(QWidget):
         lay.addLayout(bar)
 
         self.table = _Table(["Severity", "Source", "Title", "Target", "Created"])
+        self.table.horizontalHeader().sortIndicatorChanged.connect(self._refresh_after_sort)
         self.search = SearchBar(self.table, self.host.status, "Filter findings…")
         lay.addWidget(self.search)
         lay.addWidget(self.table, 1)
@@ -137,6 +143,16 @@ class FindingsView(QWidget):
         self.table.resizeColumnsToContents()
         if hasattr(self, "search"):
             self.search.refresh()
+        self.source_counts = Counter(str(f["source"]) for f in findings if f.get("source"))
+        self.sourcesChanged.emit()
+
+    def _refresh_after_sort(self) -> None:
+        if hasattr(self, "search") and self.table.isSortingEnabled():
+            self.search.refresh()
+
+    def set_source_filter(self, source: str | None) -> None:
+        self.source_filter = source
+        self.search.set_row_filter(None if source is None else lambda row: self.table.item(row, 1).text() == source)
 
     def _add(self) -> None:
         dlg = _AddDialog(self)

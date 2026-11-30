@@ -64,7 +64,8 @@ class ActivityLog:
                 self._entries.append(json.loads(line))
             except json.JSONDecodeError:
                 continue
-        self._next_id = len(self._entries)
+        self._next_id = max((e["id"] for e in self._entries if isinstance(e.get("id"), int)),
+                            default=-1) + 1
 
     def _append(self, entry: dict[str, Any]) -> None:
         try:
@@ -199,6 +200,17 @@ class ActivityView(QWidget):
         if not items:
             return None
         return self.table.item(items[0].row(), 0).data(Qt.ItemDataRole.UserRole)
+
+    def show_task_log(self, entry_id: int) -> None:
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item.data(Qt.ItemDataRole.UserRole) == entry_id:
+                if self.table.isRowHidden(row):
+                    self.search.edit.clear()
+                self.table.selectRow(row)
+                self.table.scrollToItem(item)
+                self.detail.setCurrentWidget(self.log_view)
+                return
 
     def _show_detail(self) -> None:
         eid = self._selected_id()

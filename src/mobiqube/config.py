@@ -174,6 +174,11 @@ class Config(BaseSettings):
         """Scratch directory for ephemeral (Quick Scan) projects."""
         return self.workspace / ".tmp"
 
+    @property
+    def checkouts_dir(self) -> Path:
+        """Root for repositories cloned by "Get from VCS"."""
+        return self.workspace / "checkouts"
+
     def ensure_dirs(self) -> None:
         """Create every workspace sub-directory if missing (idempotent)."""
         for path in (
@@ -185,6 +190,7 @@ class Config(BaseSettings):
             self.network_dir,
             self.projects_dir,
             self.tmp_dir,
+            self.checkouts_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
 

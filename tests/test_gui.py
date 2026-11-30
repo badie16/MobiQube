@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -13,9 +14,7 @@ from PyQt6.QtCore import Qt  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
     QApplication,
     QDialog,
-    QFileDialog,
     QLabel,
-    QPlainTextEdit,
     QPushButton,
     QToolButton,
 )
@@ -94,8 +93,13 @@ def test_mainwindow_builds_all_tabs(qapp, tmp_path):
     assert win.shell.editor.currentWidget() is win.tabs
 
 
-def test_home_opens_targets_and_saved_report(qapp, tmp_path, monkeypatch):
+def test_home_project_flows(qapp, tmp_path, monkeypatch):
     from PyQt6.QtCore import QSettings
+
+    from mobiqube.gui.import_report_dialog import ImportReportDialog
+    from mobiqube.gui.new_project_dialog import NewProjectDialog
+    from mobiqube.gui.open_project_dialog import OpenProjectDialog
+    from mobiqube.gui.vcs_dialog import VcsDialog
 
     cfg = load_config(workspace=tmp_path / "workspace")
     cfg.ensure_dirs()
@@ -106,31 +110,144 @@ def test_home_opens_targets_and_saved_report(qapp, tmp_path, monkeypatch):
     apk = tmp_path / "test.apk"
     apk.touch()
     report = tmp_path / "report.json"
-    report.write_text('{"summary":{"findings":1}}', encoding="utf-8")
+    report.write_text(
+        json.dumps(
+            {
+                "findings": [
+                    {
+                        "title": "Debug enabled",
+                        "severity": "high",
+                        "file": "AndroidManifest.xml",
+                        "line": 3,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
 
-    buttons = {button.accessibleName(): button for button in
-               win.home_view.findChildren(QPushButton, "homeAction")}
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_args: str(folder))
-    buttons["Open Folder"].click()
-    assert win.tabs.currentWidget() is win.project_view
-    assert not win.shell.welcome_mode
-    assert win.project_view.path.text() == str(folder)
-    assert win.shell.targets["Source Scan"].toolTip() == str(folder)
+    launch = {
+        button.accessibleName()
+        for button in win.home_view.findChildren(QPushButton, "homeLaunch")
+    }
+    assert launch == {"New Project", "Open Project", "Get from VCS"}
+    assert [action.text() for action in win.home_view.more_menu.actions()] == [
+        "Import Report…",
+        "Quick Scan…",
+        "Demo Project",
+    ]
 
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: (str(apk), ""))
-    buttons["Open APK"].click()
+    # New Project: link a source folder and an APK in a single project.
+    def new_exec(dialog):
+        dialog.add_target("source", str(folder))
+        dialog.add_target("apk", str(apk))
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(NewProjectDialog, "exec", new_exec)
+    win.home_view.new_button.click()
+    created = win.current_project
+    assert created is not None and created.name == "source"
+    assert {target.kind for target in created.targets} == {"source", "apk"}
     assert win.tabs.currentWidget() is win.sast_view
+    assert win.project_view.path.text() == str(folder)
     assert win.sast_view.path.text() == str(apk)
-    assert win.shell.targets["APK Analysis"].toolTip() == str(apk)
-    assert win._settings.value("recent_targets", [], type=list)[:2] == [str(apk), str(folder)]
+    assert (cfg.projects_dir / created.id / "project.json").is_file()
 
-    captured = []
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: (str(report), ""))
-    monkeypatch.setattr(QDialog, "exec", lambda dialog: captured.append(
-        dialog.findChild(QPlainTextEdit).toPlainText()
-    ))
-    buttons["Open Report"].click()
-    assert '"findings": 1' in captured[0]
+    # Open Project: reload the same project after clearing the current one.
+    project_id = created.id
+    win.current_project = None
+
+    def open_exec(dialog):
+        dialog.selected_id = project_id
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(OpenProjectDialog, "exec", open_exec)
+    win.home_view.open_button.click()
+    assert win.current_project is not None and win.current_project.id == project_id
+
+    # Import Report: a JSON report becomes an isolated project with findings.
+    def import_exec(dialog):
+        dialog.path.setText(str(report))
+        dialog.name.setText("Imported")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ImportReportDialog, "exec", import_exec)
+    win.home_view.import_action.trigger()
+    imported = win.current_project
+    assert imported is not None and imported.name == "Imported"
+    findings = win.project_store.list_findings(imported.id)
+    assert [finding.title for finding in findings] == ["Debug enabled"]
+    assert (
+        win.project_store.project_dir(imported.id) / "reports" / "report-001.json"
+    ).is_file()
+
+    # Quick Scan: an ephemeral project that can be saved as a regular project.
+    def quick_exec(dialog):
+        dialog.name.setText("Quick demo")
+        dialog.add_target("source", str(folder))
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(NewProjectDialog, "exec", quick_exec)
+    win.home_view.quick_action.trigger()
+    quick = win.current_project
+    assert quick is not None
+    assert (win.project_store.tmp_root / quick.id / "project.json").is_file()
+    win.promote_project(quick.id)
+    assert (cfg.projects_dir / "quick-demo" / "project.json").is_file()
+
+    # Get from VCS: the clone result becomes a project with VCS metadata.
+    def vcs_exec(dialog):
+        dialog.result = {
+            "path": str(tmp_path / "clone"),
+            "url": "https://example.org/org/app.git",
+            "branch": "main",
+            "commit": "abc123def456",
+            "cloned_at": "2026-11-30T10:00:00+00:00",
+        }
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(VcsDialog, "exec", vcs_exec)
+    win.home_view.vcs_button.click()
+    cloned = win.current_project
+    assert cloned is not None and cloned.targets[0].kind == "vcs"
+    assert cloned.targets[0].metadata["commit"] == "abc123def456"
+
+    # Demo project uses the bundled examples/local/dirna target.
+    win.demo_project()
+    assert any(project.name == "Dirna Demo" for project in win.project_store.list())
+
+    # Recent Projects lists the workspace projects.
+    win.home_view.refresh_recents()
+    assert win.home_view.findChildren(QPushButton, "homeProject")
+    _drain(qapp, win)
+
+
+def test_open_targets_link_into_the_current_project(qapp, tmp_path):
+    cfg = load_config(workspace=tmp_path / "workspace")
+    cfg.ensure_dirs()
+    win = _make_window(cfg)
+    folder = tmp_path / "source"
+    folder.mkdir()
+    apk = tmp_path / "app.apk"
+    apk.touch()
+    other = tmp_path / "other"
+    other.mkdir()
+
+    win.load_source_folder(str(folder))
+    first = win.current_project
+    assert first is not None and first.targets[0].kind == "source"
+
+    # The APK is linked to the same project (one APK + one source tree).
+    win.load_app(str(apk))
+    linked = win.current_project
+    assert linked is not None and linked.id == first.id
+    assert {target.kind for target in linked.targets} == {"source", "apk"}
+
+    # A second source tree starts a new project instead of mixing results.
+    win.load_source_folder(str(other))
+    assert win.current_project is not None and win.current_project.id != first.id
+    assert win.workspace_breadcrumb.text() == other.name
+    assert win.workspace_breadcrumb.toolTip() == str(other)
     _drain(qapp, win)
 
 

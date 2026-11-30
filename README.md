@@ -96,7 +96,7 @@ For React Native, the scanner also checks for direct logging of local variables 
 
 Compare two saved UTF-8 scan reports with `mobiqube project compare before.json after.json`. The comparison distinguishes `new`, `persisting`, `not_detected` and `not_tested`. Rule coverage and skipped files affect the result. A separate verification test can confirm a remediation.
 
-In the Desktop **Source Scan** tab, choose a directory, run the scan and optionally save the same JSON report used by the CLI.
+In Desktop **Source Scan**, choose a directory, run the scan and filter results by status, rule or file. Select a finding for its evidence, remediation and OWASP references. **Save JSON** exports the same report used by the CLI. Open two such reports in **Compare** to see changes.
 
 ## Desktop app
 
@@ -107,7 +107,7 @@ pip install -e ".[gui]"      # or ".[all]"
 mobiqube ui                      # launches the desktop app
 ```
 
-Tabs: Dashboard (engine readiness), Static (every MobSF analyzer as tables, plus an internal file browser), Frida Hooks (one-click inbuilt hook library, run on the built-in simulator or a real device), Dynamic (150+ techniques), Emulator (the normal Android emulator in its own window, with an activity bar and live log), App Data (grab and open app databases), Proxy, Network, Findings (all results plus your own, exported as PDF/HTML/XLSX/CSV/JSON/Markdown) and Help. Light, dark or system theme from View > Theme. Every action runs on a worker thread so the UI never freezes.
+The sidebar opens **Overview**, **Source Scan**, **APK Analysis**, **Findings**, **Compare**, **Activity**, **Settings** and **Help**. **Advanced tools** opens the specialized mobile views. Use **View > Theme** for light, dark or system mode. Scans and comparisons run in the background.
 
 ## MCP server
 

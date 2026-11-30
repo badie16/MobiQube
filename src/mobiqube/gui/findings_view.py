@@ -1,12 +1,15 @@
-"""Findings view: aggregated results, manual entry, and report generation.
+"""Findings view: project results, manual entry, and report generation.
 
-Shows every finding (from static analysis and any the user adds) in one table,
-lets the user add their own via a "+" dialog or delete existing ones, and
-generates a report in PDF / HTML / XLSX / CSV / JSON / Markdown.
+Shows the findings of the **current project** (static analysis, source scan,
+manual entries and imports) in one table, lets the user add their own via a
+"+" dialog or delete existing ones, and generates a report in PDF / HTML /
+XLSX / CSV / JSON / Markdown inside the project folder.
 """
 from __future__ import annotations
 
+import uuid
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -25,6 +28,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..projects import Finding, Project, finding_fingerprint
 from . import theme
 from .sast_view import _sev_brush, _Table
 from .table_tools import SearchBar
@@ -113,11 +117,41 @@ class FindingsView(QWidget):
         self.refresh()
 
     def refresh(self) -> None:
-        self.host.submit(
-            lambda: self.host.engine("findings").list()["findings"],
-            on_result=self._fill,
-            on_error=lambda e: self.host.status(f"Findings error: {e}", 8000),
-        )
+        """Load the findings of the current project (empty when none is open)."""
+        project = getattr(self.host, "current_project", None)
+        if project is None:
+            self._fill([])
+            return
+        self._fill(self._project_rows(project))
+
+    def _project_rows(self, project: Project) -> list[dict[str, Any]]:
+        store = getattr(self.host, "project_store", None)
+        if store is None:
+            return []
+        try:
+            findings = store.list_findings(project.id)
+        except Exception as exc:  # pragma: no cover - defensive, files may vanish
+            self.host.status(f"Findings error: {exc}", 8000)
+            return []
+        labels = {target.id: target.label for target in project.targets}
+        rows: list[dict[str, Any]] = []
+        for finding in findings:
+            created = finding.created_at.replace("T", " ")[:19] if finding.created_at else ""
+            rows.append({
+                "id": finding.id,
+                "severity": finding.severity,
+                "source": finding.source or "project",
+                "title": finding.title,
+                "target": finding.path or labels.get(finding.target_id, ""),
+                "created": created,
+            })
+        return rows
+
+    def _current_project(self) -> Project | None:
+        project = getattr(self.host, "current_project", None)
+        if project is None:
+            self.host.status("Open or create a project first.", 6000)
+        return project
 
     def _fill(self, findings: list[dict]) -> None:
         self.table.setSortingEnabled(False)
@@ -155,50 +189,110 @@ class FindingsView(QWidget):
         self.search.set_row_filter(None if source is None else lambda row: self.table.item(row, 1).text() == source)
 
     def _add(self) -> None:
+        project = self._current_project()
+        if project is None:
+            return
         dlg = _AddDialog(self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         v = dlg.value()
         if not v["title"]:
             return
-        self.host.submit(
-            lambda: self.host.engine("findings").add(
-                v["title"], severity=v["severity"], description=v["description"],
-                source="manual", target=v["target"],
+        target_id = project.targets[0].id if project.targets else project.id
+        finding = Finding(
+            id=finding_fingerprint(
+                target_id, "MANUAL", v["target"], None, uuid.uuid4().hex
             ),
-            on_result=lambda d: self.refresh(),
-            on_error=lambda e: self.host.status(f"Add failed: {e}", 8000),
+            scan_id="",
+            target_id=target_id if project.targets else "",
+            rule_id="MANUAL",
+            title=v["title"],
+            severity=v["severity"],
+            source="manual",
+            path=v["target"],
+            message=v["description"],
         )
+        try:
+            self.host.project_store.add_findings(project.id, [finding])
+            self.host.project_store.add_activity(
+                project.id, "Finding added", details=v["title"]
+            )
+        except Exception as exc:
+            self.host.status(f"Add failed: {exc}", 8000)
+            return
+        self.refresh()
 
     def _delete(self) -> None:
         items = self.table.selectedItems()
         if not items:
             return
+        project = self._current_project()
+        if project is None:
+            return
         fid = self.table.item(items[0].row(), 0).data(Qt.ItemDataRole.UserRole)
         if not fid:
             return
-        self.host.submit(
-            lambda: self.host.engine("findings").delete(fid),
-            on_result=lambda d: self.refresh(),
-            on_error=lambda e: self.host.status(f"Delete failed: {e}", 8000),
-        )
+        try:
+            deleted = self.host.project_store.delete_finding(project.id, fid)
+        except Exception as exc:
+            self.host.status(f"Delete failed: {exc}", 8000)
+            return
+        if deleted:
+            self.host.project_store.add_activity(project.id, "Finding deleted")
+            self.refresh()
 
     def _import(self) -> None:
+        if self._current_project() is None:
+            return
         h = getattr(self.host.sast_view, "_hash", None)
         if not h:
             self.host.status("Run a static analysis first to import its findings.", 6000)
             return
-        self.host.submit(
-            lambda: self.host.engine("findings").import_scan(h),
-            on_result=lambda d: (self.host.status(f"Imported {d.get('imported')} findings", 6000), self.refresh()),
-            on_error=lambda e: self.host.status(f"Import failed: {e}", 8000),
-        )
+        self.host.status("Importing findings from the last scan…", 6000)
+        self.host.import_scan_findings(h)
 
     def _generate(self) -> None:
+        project = self._current_project()
+        if project is None:
+            return
+        store = self.host.project_store
+        try:
+            findings = store.list_findings(project.id)
+        except Exception as exc:
+            self.host.status(f"Report failed: {exc}", 8000)
+            return
+        if not findings:
+            self.host.status("No findings to report in this project.", 6000)
+            return
         fmt = self.fmt.currentText()
+        labels = {target.id: target.label for target in project.targets}
+        payload = [
+            {
+                "severity": finding.severity,
+                "title": finding.title,
+                "description": finding.message,
+                "source": finding.source or "project",
+                "target": finding.path or labels.get(finding.target_id, ""),
+                "created": finding.created_at,
+            }
+            for finding in findings
+        ]
+        reports_dir = store.project_dir(project.id) / "reports"
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        out = reports_dir / f"report-{len(project.reports) + 1:03d}.{fmt}"
+        meta = {"project": project.name, "project_id": project.id}
         self.host.status(f"Generating {fmt.upper()} report …")
-        self.host.submit(
-            lambda: self.host.engine("findings").report(format=fmt),
-            on_result=lambda d: self.host.status(f"Report saved: {d.get('report')}", 12000),
-            on_error=lambda e: self.host.status(f"Report failed: {e}", 8000),
-        )
+
+        def work() -> Path:
+            from .. import reporting
+
+            return reporting.generate(payload, fmt, out, meta=meta)
+
+        def done(path: Path) -> None:
+            relative = f"reports/{Path(path).name}"
+            store.add_report(project.id, format=fmt, path=relative)
+            store.add_activity(project.id, "Report generated", details=relative)
+            self.host.status(f"Report saved: {path}", 12000)
+
+        self.host.submit(work, on_result=done,
+                         on_error=lambda e: self.host.status(f"Report failed: {e}", 8000))

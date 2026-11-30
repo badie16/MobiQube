@@ -310,13 +310,23 @@ Au démarrage (si workspace/projects/ absent) :
 
 ---
 
-## 10. Décisions ouvertes (à trancher)
+## 10. Décisions validées (30 nov. 2026)
 
-1. **Nommage de l'onglet "Findings" global** : « All Findings » (agrégation) vs suppression au profit de la vue par projet.
-2. **"Quick Scan"** : créer un projet temporaire auto-nommé, ou scanner sans persistance ?
-3. **"Demo Project"** : baser sur `examples/local/dirna` ou un jeu de démonstration dédié (DIVA/AndroGoat intégré) ?
-4. **Import Report** : rattacher à un projet existant ou créer un nouveau projet à la volée si aucun projet ouvert ?
-5. **Version cible** : 0.2.0 avec bump `pyproject.toml` au moment de la Phase 1.
+| # | Décision | Choix retenu | Raison |
+|---|----------|--------------|--------|
+| 1 | Onglet "Findings" global | **Supprimé dans la vue Projet** | Évite toute confusion entre les vulnérabilités d'un audit précis et l'historique global. |
+| 2 | Quick Scan | **Projet éphémère dans `workspace/.tmp/`** + bouton **Save as Project** | Réutilise le même pipeline (ProjectStore, vues, exports) sans maintenir deux logiques. |
+| 3 | Demo Project | **Basé sur `examples/local/dirna`** | Déjà présent, fonctionne hors-ligne, n'alourdit pas le package avec un APK tiers. |
+| 4 | Import Report | **Créer un nouveau projet à la volée depuis Home** (ou rattacher au projet ouvert) | Garantit l'isolation immédiate des données importées. |
+| 5 | Version cible | **Bump `pyproject.toml` à 0.2.0 dès la Phase 1** | Reflète le changement majeur d'architecture (`schema_version = 1`). |
+
+### Conséquences sur le plan
+
+- **Décision 1** : `findings_view.py` n'affiche que les findings du projet courant. La vue globale « All Findings » est retirée ; l'engine `findings` conserve `list()` (agrégation pour CLI/MCP) mais le GUI ne l'utilise plus comme vue principale.
+- **Décision 2** : `ProjectStore.create(..., ephemeral=True)` écrit sous `workspace/.tmp/<id>/` ; action `promote()` (Save as Project) déplace le dossier vers `workspace/projects/`.
+- **Décision 3** : `Demo Project` copie/référence `examples/local/dirna` et crée un projet `demo-dirna`.
+- **Décision 4** : `Import Report` crée un projet `import-<nom-du-fichier>` (ou rattache au projet courant s'il y en a un).
+- **Décision 5** : `pyproject.toml` → `version = "0.2.0"` et `__init__.__version__` aligné dès la Phase 1.
 
 ---
 

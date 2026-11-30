@@ -17,8 +17,9 @@ from typing import Any
 
 from .. import mobsf_direct
 from ..config import Config
+from ..credentials import read_mobsf_key
 from ..exceptions import EngineError
-from ..mobsf_client import MobSFClient
+from ..mobsf_client import MobSFClient, is_local_mobsf_url
 from ..platform_utils import spawn, which
 from ..registry import register
 from .base import Engine, action
@@ -44,10 +45,15 @@ class MobSFServer:
 
     # -- api key persistence ---------------------------------------------
 
-    def api_key(self) -> str:
+    def api_key(self, *, allow_local_key: bool = True) -> str:
         """Return the API key, generating and persisting one if needed."""
         if self.mobsf.api_key:
             return self.mobsf.api_key
+        with contextlib.suppress(OSError):
+            if stored := read_mobsf_key(self.mobsf.url):
+                return stored
+        if not allow_local_key:
+            raise EngineError("sast", "Configure an API key for the remote MobSF server.")
         if self._key_file.is_file():
             return self._key_file.read_text().strip()
         key = secrets.token_hex(32)
@@ -77,7 +83,7 @@ class MobSFServer:
         self._home_dir.mkdir(parents=True, exist_ok=True)
         env: dict[str, str] = {
             "MOBSF_API_KEY": self.api_key(),
-            "MOBSF_HOME_DIR": str(self._home_dir),
+            "MOBSF_HOME_DIR": str(self._home_dir.resolve()),
         }
         if not self.mobsf.offline_profile:
             return env
@@ -319,7 +325,8 @@ class MobSFServer:
         return {"stopped": True, "pid": pid}
 
     def client(self) -> MobSFClient:
-        return MobSFClient(self.mobsf.url, self.api_key())
+        use_local_key = is_local_mobsf_url(self.mobsf.url)
+        return MobSFClient(self.mobsf.url, self.api_key(allow_local_key=use_local_key))
 
 
 @register
@@ -334,18 +341,14 @@ class SASTEngine(Engine):
         self.server = MobSFServer(config)
 
     def preflight(self) -> dict[str, Any]:
-        try:
-            import mobsf  # noqa: F401
-
-            mobsf_ok = True
-        except Exception:
-            mobsf_ok = False
+        missing = mobsf_direct.missing_dependencies()
         return {
             "engine": self.name,
-            "ready": mobsf_ok,
+            "ready": not missing,
             "details": {
                 "mode": "direct in-process analysis (no server, our own output)",
-                "mobsf_available": mobsf_ok,
+                "mobsf_available": "mobsf" not in missing,
+                "missing_python_dependencies": missing,
                 "java": which("java"),
                 "jadx": which("jadx"),
                 "django_configured": mobsf_direct.is_configured(),

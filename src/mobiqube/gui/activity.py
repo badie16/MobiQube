@@ -136,7 +136,7 @@ class ActivityView(QWidget):
         bar.addWidget(QLabel("<b>Activity</b>  (every task the app runs)"))
         bar.addStretch(1)
         clear = QPushButton("Clear")
-        clear.clicked.connect(self.log.clear)
+        clear.clicked.connect(self._clear)
         bar.addWidget(clear)
         lay.addLayout(bar)
 
@@ -172,11 +172,40 @@ class ActivityView(QWidget):
         split.setSizes([360, 240])
         lay.addWidget(split, 1)
 
+    def _visible_entries(self) -> list[dict[str, Any]]:
+        """Entries of the open project, or the global log when none is open."""
+        project = getattr(self.host, "current_project", None)
+        if project is None:
+            return list(self.log.entries)
+        try:
+            raw = self.host.project_store.list_activity(project.id)
+        except Exception:
+            return []
+        entries: list[dict[str, Any]] = []
+        for entry in raw:
+            timestamp = str(entry.get("timestamp") or "")
+            started = timestamp[11:19] if "T" in timestamp else timestamp
+            entries.append({
+                "id": entry.get("id"),
+                "label": entry.get("message", ""),
+                "started": started,
+                "status": entry.get("status", "info"),
+                "elapsed": entry.get("elapsed", ""),
+                "params": entry.get("params"),
+                "output": entry.get("output"),
+                "log": entry.get("log", ""),
+                "details": entry.get("details", ""),
+            })
+        return entries
+
+    def refresh(self) -> None:
+        self._refresh()
+
     def _refresh(self) -> None:
         keep_id = self._selected_id()
         self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
-        for e in reversed(self.log.entries):  # newest first
+        for e in reversed(self._visible_entries()):  # newest first
             r = self.table.rowCount()
             self.table.insertRow(r)
             name = QTableWidgetItem(str(e.get("label", "")))
@@ -195,13 +224,24 @@ class ActivityView(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.search.refresh()
 
+    def _clear(self) -> None:
+        project = getattr(self.host, "current_project", None)
+        if project is None:
+            self.log.clear()
+            return
+        try:
+            self.host.project_store.clear_activity(project.id)
+        except Exception as exc:
+            self.host.status(f"Clear failed: {exc}", 6000)
+        self._refresh()
+
     def _selected_id(self):
         items = self.table.selectedItems()
         if not items:
             return None
         return self.table.item(items[0].row(), 0).data(Qt.ItemDataRole.UserRole)
 
-    def show_task_log(self, entry_id: int) -> None:
+    def show_task_log(self, entry_id: Any) -> None:
         for row in range(self.table.rowCount()):
             item = self.table.item(row, 0)
             if item.data(Qt.ItemDataRole.UserRole) == entry_id:
@@ -214,14 +254,26 @@ class ActivityView(QWidget):
 
     def _show_detail(self) -> None:
         eid = self._selected_id()
-        entry = next((e for e in self.log.entries if e.get("id") == eid), None)
+        entry = next(
+            (e for e in self._visible_entries() if e.get("id") == eid), None
+        )
         if entry is None:
             return
         out = entry.get("output")
-        self.out.setPlainText(json.dumps(out, indent=2, default=str) if out is not None else "")
+        if out in (None, "") and entry.get("details"):
+            out = entry.get("details")
+        self.out.setPlainText(_as_text(out))
         self.log_view.setPlainText(str(entry.get("log") or ""))
         params = entry.get("params")
-        self.params.setPlainText(json.dumps(params, indent=2, default=str) if params else "")
+        self.params.setPlainText(_as_text(params))
+
+
+def _as_text(value: Any) -> str:
+    if value in (None, ""):
+        return ""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, indent=2, default=str)
 
 
 def _mono() -> QPlainTextEdit:

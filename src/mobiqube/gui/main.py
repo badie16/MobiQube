@@ -12,6 +12,7 @@ import contextlib
 import json
 import shutil
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -109,6 +110,9 @@ class MainWindow(QMainWindow):
         with contextlib.suppress(Exception):
             self.project_store.migrate_legacy()
         self.current_project: Project | None = None
+        # Map global activity ids to (project id, project activity entry id)
+        # so the notifications menu can jump to the project-scoped row.
+        self._task_activity: dict[int, tuple[str, str]] = {}
 
         self.setWindowTitle(
             f"MobiQube  {get_version()}"
@@ -330,17 +334,47 @@ class MainWindow(QMainWindow):
         # global busy indicator, so they run in the background without flashing
         # the progress bar or otherwise looking like the app is "refreshing".
         # A ``label`` records the task in the Activity log (Output/Log/Params).
+        # When a project is open, the same task is also written to the project
+        # activity so the project view stays strictly isolated.
+        project_id = self.current_project.id if self.current_project is not None else None
+        project_entry: dict[str, Any] | None = None
+        if project_id and label and not quiet:
+            with contextlib.suppress(Exception):
+                project_entry = self.project_store.add_activity(
+                    project_id, label, status="running", params=params
+                )
+        started_at = time.monotonic()
         eid = self.activity.start(label, params) if (label and not quiet) else None
+        if eid is not None and project_entry is not None:
+            self._task_activity[eid] = (project_id, str(project_entry["id"]))
+            if len(self._task_activity) > 200:
+                for stale in list(self._task_activity)[:50]:
+                    self._task_activity.pop(stale, None)
         if not quiet:
             self._set_busy(True)
 
+        def _finish_project(status: str, output: Any = None, log: str = "") -> None:
+            if project_entry is None or project_id is None:
+                return
+            with contextlib.suppress(Exception):
+                self.project_store.update_activity(
+                    project_id,
+                    str(project_entry["id"]),
+                    status=status,
+                    output=output,
+                    log=log,
+                    elapsed=f"{time.monotonic() - started_at:.1f}s",
+                )
+
         def _res(r: Any) -> None:
+            _finish_project("finished", output=r)
             if eid is not None:
                 self.activity.finish(eid, "finished", output=r)
             if on_result:
                 on_result(r)
 
         def _err(e: str) -> None:
+            _finish_project("error", log=str(e))
             if eid is not None:
                 self.activity.finish(eid, "error", log=str(e))
             if on_error:
@@ -371,12 +405,162 @@ class MainWindow(QMainWindow):
         self.status(f"Theme: {mode} ({resolved})", 4000)
 
     def import_scan_findings(self, scan_hash: str) -> None:
-        """Auto-collect a completed scan's findings into the Findings store."""
+        """Collect a completed SAST scan into the open project (isolated).
+
+        The global ``findings`` engine is no longer the GUI source of truth;
+        each project keeps its own scans and findings.
+        """
+        project = self.current_project
+        if project is None:
+            return
+        target = self._target_for({"apk"}, self.sast_view.path.text().strip())
+        if target is None:
+            return
+        project_id, target_id = project.id, target.id
+
+        def work() -> int:
+            report_path = self.config.reports_dir / f"{scan_hash}.json"
+            if not report_path.is_file():
+                return 0
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            return self._record_sast_scan(project_id, target_id, report, scan_hash)
+
         self.submit(
-            lambda: self.engine("findings").import_scan(scan_hash),
-            on_result=lambda d: self.findings_view.refresh(),
-            on_error=lambda e: None,
+            work,
+            on_result=lambda _: self._refresh_project_views(),
+            on_error=lambda e: self.status(f"Could not store SAST findings: {e}", 8000),
+            quiet=True,
         )
+
+    def _record_sast_scan(
+        self, project_id: str, target_id: str, report: dict[str, Any], scan_hash: str = ""
+    ) -> int:
+        """Persist one SAST report and its appsec findings in a project."""
+        scan_hash = scan_hash or str(report.get("hash") or "")
+        current = self.project_store.get(project_id)
+        if current is not None and scan_hash:
+            already = any(
+                str(scan.summary.get("scan_hash") or "") == scan_hash
+                for scan in current.scans
+            )
+            if already:
+                return 0
+        appsec = report.get("appsec") or {}
+        summary = {
+            "scan_hash": scan_hash,
+            "security_score": appsec.get("security_score"),
+            "high": len(appsec.get("high") or []),
+            "warning": len(appsec.get("warning") or []),
+            "info": len(appsec.get("info") or []),
+            "file": report.get("file_name") or "",
+        }
+        scan = self.project_store.add_scan(
+            project_id,
+            target_id=target_id,
+            engine="sast",
+            action="scan",
+            summary=summary,
+            raw=report,
+            tool_version=str(report.get("app_version") or ""),
+        )
+        findings: list[Finding] = []
+        for severity in ("high", "warning", "info"):
+            for entry in appsec.get(severity) or []:
+                if not isinstance(entry, dict):
+                    continue
+                title = str(entry.get("title") or entry.get("name") or severity)
+                rule = str(entry.get("rule_id") or entry.get("rule") or title)
+                rule = rule.upper().replace(" ", "_")[:64]
+                path = str(entry.get("file") or entry.get("path") or "")
+                raw_line = entry.get("line")
+                line = int(raw_line) if isinstance(raw_line, (int, float)) else None
+                findings.append(Finding(
+                    id=finding_fingerprint(
+                        target_id, rule, path, line, f"{title}|{severity}"
+                    ),
+                    scan_id=scan.id,
+                    target_id=target_id,
+                    rule_id=rule,
+                    title=title,
+                    severity=severity,
+                    source="sast",
+                    path=path,
+                    line=line,
+                    message=str(entry.get("description") or ""),
+                    remediation=str(entry.get("remediation") or ""),
+                    owasp=entry.get("owasp") if isinstance(entry.get("owasp"), dict) else {},
+                ))
+        self.project_store.add_findings(project_id, findings)
+        self.project_store.add_activity(
+            project_id,
+            "SAST scan stored",
+            details=f"{len(findings)} finding(s)",
+            status="success",
+        )
+        return len(findings)
+
+    def record_source_scan(
+        self, report: dict[str, Any], submitted_target: str = ""
+    ) -> None:
+        """Persist a local source-scan report and its findings in the project."""
+        project = self.current_project
+        if project is None:
+            return
+        path = submitted_target or self.project_view.path.text().strip()
+        target = self._target_for({"source", "vcs"}, path)
+        if target is None:
+            return
+        try:
+            scan = self.project_store.add_scan(
+                project.id,
+                target_id=target.id,
+                engine="project",
+                action="scan",
+                summary=dict(report.get("summary") or {}),
+                raw=report,
+                tool_version=str(report.get("tool_version") or ""),
+            )
+            findings = self._findings_from_source_report(report, target.id, scan.id)
+            self.project_store.add_findings(project.id, findings)
+            self.project_store.add_activity(
+                project.id,
+                "Source scan stored",
+                details=f"{len(findings)} finding(s)",
+                status="success",
+            )
+        except Exception as exc:
+            self.status(f"Could not store source findings: {exc}", 8000)
+            return
+        self._refresh_project_views()
+
+    @staticmethod
+    def _findings_from_source_report(
+        report: dict[str, Any], target_id: str, scan_id: str
+    ) -> list[Finding]:
+        severity_by_status = {"potential": "warning", "review": "info"}
+        findings: list[Finding] = []
+        for entry in report.get("findings") or []:
+            if not isinstance(entry, dict):
+                continue
+            rule = str(entry.get("rule_id") or "SOURCE")
+            path = str(entry.get("path") or "")
+            raw_line = entry.get("line")
+            line = int(raw_line) if isinstance(raw_line, (int, float)) else None
+            signal = str(entry.get("finding_id") or "")
+            findings.append(Finding(
+                id=finding_fingerprint(target_id, rule, path, line, signal),
+                scan_id=scan_id,
+                target_id=target_id,
+                rule_id=rule,
+                title=rule,
+                severity=severity_by_status.get(str(entry.get("status")), "info"),
+                source="source",
+                path=path,
+                line=line,
+                message=str(entry.get("message") or ""),
+                remediation=str(entry.get("remediation") or ""),
+            ))
+        return findings
 
     # -- chrome ----------------------------------------------------------
 
@@ -501,8 +685,13 @@ class MainWindow(QMainWindow):
     def _open_failed_task(self, entry_id: int) -> None:
         self.open_activity_entry(entry_id)
 
-    def open_activity_entry(self, entry_id: int) -> None:
+    def open_activity_entry(self, entry_id: Any) -> None:
         self.shell.open_page(self.activity_view)
+        mapped = self._task_activity.get(entry_id)
+        if mapped is not None and self.current_project is not None:
+            project_id, project_entry_id = mapped
+            if project_id == self.current_project.id:
+                entry_id = project_entry_id
         self.activity_view.show_task_log(entry_id)
 
     @staticmethod
@@ -685,6 +874,7 @@ class MainWindow(QMainWindow):
                 self.project_store.add_activity(
                     project.id, f"Linked {kind} target", details=path
                 )
+                self._refresh_project_views()
                 return project
         name = Path(path).stem if kind == "apk" else Path(path).name
         project = self.project_store.create(
@@ -693,8 +883,7 @@ class MainWindow(QMainWindow):
         )
         self.current_project = project
         self.project_store.add_activity(project.id, "Project created", details=path)
-        if hasattr(self, "home_view"):
-            self.home_view.refresh_recents()
+        self._refresh_project_views()
         return project
 
     @staticmethod
@@ -703,6 +892,26 @@ class MainWindow(QMainWindow):
             return str(Path(path).expanduser().resolve())
         except (OSError, RuntimeError):
             return str(path)
+
+    def _refresh_project_views(self) -> None:
+        """Reload the project-scoped views and the Home recent list."""
+        if hasattr(self, "findings_view"):
+            self.findings_view.refresh()
+        if hasattr(self, "activity_view"):
+            self.activity_view.refresh()
+        if hasattr(self, "home_view"):
+            self.home_view.refresh_recents()
+
+    def _target_for(self, kinds: set[str], path: str) -> Target | None:
+        """Find a target of the open project matching ``path`` and one of ``kinds``."""
+        project = self.current_project
+        if project is None:
+            return None
+        resolved = self._resolved(path)
+        for target in project.targets:
+            if target.kind in kinds and self._resolved(target.path) == resolved:
+                return target
+        return None
 
     def new_project(self) -> None:
         from .new_project_dialog import NewProjectDialog
@@ -765,10 +974,7 @@ class MainWindow(QMainWindow):
         else:
             self.sast_view.path.setText("")
         self.project_store.add_activity(project.id, "Project opened")
-        if hasattr(self, "home_view"):
-            self.home_view.refresh_recents()
-        if hasattr(self, "findings_view"):
-            self.findings_view.refresh()
+        self._refresh_project_views()
         self.status(f"Opened project: {project.name}", 5000)
         if apk is not None:
             self.shell.open_page(self.sast_view)
@@ -792,6 +998,8 @@ class MainWindow(QMainWindow):
             self.current_project = None
         self.project_store.delete(project_id)
         self.home_view.refresh_recents()
+        if self.current_project is None:
+            self._refresh_project_views()
         self.status("Project deleted", 5000)
 
     def get_from_vcs(self) -> None:
@@ -905,6 +1113,7 @@ class MainWindow(QMainWindow):
                     rule_id=rule,
                     title=title,
                     severity=str(entry.get("severity") or hint or "info").lower(),
+                    source="import",
                     confidence=str(entry.get("confidence") or "low"),
                     path=path,
                     line=line,

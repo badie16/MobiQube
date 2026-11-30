@@ -214,6 +214,8 @@ class ProjectView(QWidget):
         self.scan.setEnabled(True)
         self.export.setEnabled(True)
         self.resultsChanged.emit()
+        if hasattr(self.window, "record_source_scan"):
+            self.window.record_source_scan(report, submitted_target)
 
     def _filter(self) -> None:
         if self.report is None:

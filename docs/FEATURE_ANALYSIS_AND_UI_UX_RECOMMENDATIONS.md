@@ -396,7 +396,13 @@ L'interface de configuration se trouve dans l'onglet **Settings** (`src/mobiqube
 
 ### 5.4 Écran d'accueil (HomeView)
 
-Trois actions principales :
+> **Mise à jour (0.2.0)** : le modèle « projet » remplace les cibles éphémères.
+> Home propose désormais **New Project**, **Open Project**, **Get from VCS** et un menu
+> **More actions** (Import Report, Quick Scan, Demo Project), avec la liste des
+> projets récents (cibles, nombre de findings, projet temporaire ou non).
+
+Ancien comportement (0.1.0) :
+
 - **Open Folder** — Sélectionne un dossier de projet Android/React Native
 - **Open APK** — Sélectionne un fichier APK à analyser avec MobSF
 - **Open Report** — Ouvre un rapport JSON existant

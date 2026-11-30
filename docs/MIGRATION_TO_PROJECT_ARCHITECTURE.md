@@ -330,4 +330,42 @@ Au démarrage (si workspace/projects/ absent) :
 
 ---
 
-*Ce document est la référence de migration. Toute implémentation doit s'y conformer et mettre à jour la section « Décisions ouvertes » au fur et à mesure.*
+## 11. Statut d'implémentation
+
+| Phase | Contenu | Statut |
+|-------|---------|--------|
+| 0 | Gel + commit de l'état initial | ✅ |
+| 1 | Modèle `Project` + `ProjectStore` + tests (14 tests) | ✅ |
+| 2 | Refonte Home : New Project / Open Project / Get from VCS + More actions + récents | ✅ |
+| 3 | Dialogues New Project / Open Project | ✅ |
+| 4 | Get from VCS : clone Git HTTPS/SSH, refs, token via `GIT_ASKPASS`, détection | ✅ |
+| 6 | More actions : Import Report, Quick Scan (projet éphémère + Save), Demo Project | ✅ |
+| 5 | Isolation Findings / Activity par projet | ⏳ prochaine étape |
+| 7 | Engine `projects` (CLI + MCP) + documentation utilisateur | ⏳ |
+| 8 | Migration des données réelles + validation | ⏳ (migration legacy déjà codée et testée, exécutée au premier lancement) |
+
+### Ce qui est en place (0.2.0)
+
+- `src/mobiqube/projects.py` : modèle, store atomique, migration legacy idempotente.
+- `src/mobiqube/vcs.py` : `validate_url`, `list_refs`, `clone` sans shell, token jamais journalisé.
+- `src/mobiqube/gui/home_view.py` : lanceur de projets + liste des récents + menu contextuel
+  (Save as Project, Reveal, Delete).
+- `src/mobiqube/gui/new_project_dialog.py`, `open_project_dialog.py`,
+  `vcs_dialog.py`, `import_report_dialog.py`.
+- `src/mobiqube/gui/main.py` : `current_project`, `open_project`, liens de cibles,
+  import de rapport, Quick Scan, Demo, promotion et suppression.
+- `config.checkouts_dir` (`workspace/checkouts`) pour les dépôts clonés.
+- Les ouvertures historiques (`load_source_folder`, `load_app`, glisser-déposer)
+  créent ou enrichissent désormais un projet : un APK rejoint le projet de son
+  code source, une deuxième cible du même type ouvre un nouveau projet.
+
+### Reste à faire
+
+- Filtrer `findings_view.py` et `activity_view.py` par `current_project`.
+- Enregistrer les scans (projet/SAST) dans `ProjectStore.add_scan()` /
+  `add_findings()` depuis les vues.
+- Exposer le moteur `projects` en CLI et MCP.
+
+---
+
+*Ce document est la référence de migration. Toute implémentation doit s'y conformer et mettre à jour la section « Décisions » au fur et à mesure.*

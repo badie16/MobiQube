@@ -164,6 +164,16 @@ class Config(BaseSettings):
     def network_dir(self) -> Path:
         return self.workspace / "network"
 
+    @property
+    def projects_dir(self) -> Path:
+        """Root that holds one folder per analysis project."""
+        return self.workspace / "projects"
+
+    @property
+    def tmp_dir(self) -> Path:
+        """Scratch directory for ephemeral (Quick Scan) projects."""
+        return self.workspace / ".tmp"
+
     def ensure_dirs(self) -> None:
         """Create every workspace sub-directory if missing (idempotent)."""
         for path in (
@@ -173,6 +183,8 @@ class Config(BaseSettings):
             self.certs_dir,
             self.logs_dir,
             self.network_dir,
+            self.projects_dir,
+            self.tmp_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
 

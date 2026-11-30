@@ -283,13 +283,33 @@ QToolButton#homeShortcut:hover {{ background: {home_tile}; }}
 QWidget#homeSurface, QScrollArea#workspaceHome {{ background: {home_bg}; }}
 QLabel#welcomeTitle {{ color: {home_text}; font-size: 29px; font-weight: 600; }}
 QLabel#welcomeDescription {{ color: {home_muted}; font-size: 13px; }}
-QLabel#homeSection, QLabel#homeActionLabel {{ color: {home_text}; font-weight: 600; }}
-QPushButton#homeAction {{
-    background: {home_tile}; border: 1px solid transparent; border-radius: 8px;
-    padding: 0; min-height: 54px; max-height: 54px;
+QLabel#homeSection {{ color: {home_text}; font-weight: 600; }}
+QPushButton#homeLaunch {{
+    background: {home_tile}; color: {home_text}; border: 1px solid {c["border"]};
+    border-radius: 8px; padding: 8px 16px; font-weight: 600;
 }}
-QPushButton#homeAction[defaultAction="true"], QPushButton#homeAction:hover,
-QPushButton#homeAction:focus {{ border: 1px solid {home_focus}; }}
+QPushButton#homeLaunch:hover, QPushButton#homeLaunch:focus {{
+    border-color: {home_focus};
+}}
+QPushButton#homeLaunch[primary="true"] {{
+    background: {home_focus}; color: #ffffff; border-color: {home_focus};
+}}
+QPushButton#homeLaunch[primary="true"]:hover {{ background: {home_link}; }}
+QToolButton#homeMore {{
+    background: transparent; color: {home_link}; border: 1px solid transparent;
+    border-radius: 6px; padding: 6px 10px;
+}}
+QToolButton#homeMore:hover, QToolButton#homeMore:focus {{
+    background: {home_tile}; border-color: {home_focus};
+}}
+QFrame#homeProjectRow {{ border-bottom: 1px solid {c["grid"]}; }}
+QPushButton#homeProject {{
+    text-align: left; color: {home_text}; font-weight: 600;
+    background: transparent; border: 0; padding: 4px 2px;
+}}
+QPushButton#homeProject:hover, QPushButton#homeProject:focus {{ color: {home_link}; }}
+QLabel#homeProjectMeta {{ color: {home_muted}; font-size: 11px; }}
+QPushButton#homeProjectAction {{ padding: 2px 8px; min-height: 16px; }}
 QPushButton#homeRecent {{
     text-align: left; color: {home_link}; font-family: monospace; text-decoration: underline;
     background: transparent; border: 1px solid transparent; padding: 2px 4px;

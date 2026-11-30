@@ -299,6 +299,7 @@ QToolButton#homeMore {{
     background: transparent; color: {home_link}; border: 1px solid transparent;
     border-radius: 6px; padding: 6px 10px;
 }}
+QToolButton#homeMore::menu-indicator {{ image: none; width: 0; }}
 QToolButton#homeMore:hover, QToolButton#homeMore:focus {{
     background: {home_tile}; border-color: {home_focus};
 }}

@@ -52,9 +52,8 @@ class HomeView(QScrollArea):
         title.setWordWrap(True)
         layout.addWidget(title)
         description = QLabel(
-            "A project groups an APK and/or its source code and keeps its own "
-            "scans, findings, activity and reports.\n"
-            "Create a project, open an existing one, or clone a repository."
+            "Start a new audit project to analyze APKs and source code in an isolated workspace.\n"
+            "Open an existing project or clone from version control."
         )
         description.setObjectName("welcomeDescription")
         description.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -64,18 +63,16 @@ class HomeView(QScrollArea):
 
         launch = QHBoxLayout()
         launch.setSpacing(10)
+        launch.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self.new_button = self._launch_button("New Project", "plus", primary=True)
         self.open_button = self._launch_button("Open Project", "folder")
         self.vcs_button = self._launch_button("Get from VCS", "git")
         for button in (self.new_button, self.open_button, self.vcs_button):
             launch.addWidget(button)
-        launch.addStretch(1)
         self.more_button = QToolButton()
         self.more_button.setObjectName("homeMore")
-        self.more_button.setText("More actions")
-        self.more_button.setIcon(line_icon("more", "#6d9cf0"))
-        self.more_button.setIconSize(QSize(18, 18))
-        self.more_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.more_button.setText("More Actions  ⌄")
+        self.more_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.more_menu = QMenu(self.more_button)
         self.import_action = self.more_menu.addAction(
@@ -88,8 +85,8 @@ class HomeView(QScrollArea):
             line_icon("flask", "#6d9cf0"), "Demo Project", window.demo_project
         )
         self.more_button.setMenu(self.more_menu)
-        launch.addWidget(self.more_button)
         layout.addLayout(launch)
+        layout.addWidget(self.more_button, alignment=Qt.AlignmentFlag.AlignHCenter)
         layout.addSpacing(10)
 
         section = QHBoxLayout()
@@ -105,15 +102,19 @@ class HomeView(QScrollArea):
         self.recents.setSpacing(2)
         layout.addLayout(self.recents)
 
-        footer = QLabel(f"Workspace: {window.config.workspace}")
-        footer.setObjectName("homeProjectMeta")
-        footer.setWordWrap(True)
-        layout.addSpacing(14)
-        layout.addWidget(footer)
-
         root.addStretch(1)
         root.addWidget(body, alignment=Qt.AlignmentFlag.AlignHCenter)
-        root.addStretch(2)
+        root.addStretch(1)
+        footer = QLabel(f"Workspace: {window.config.workspace}")
+        footer.setObjectName("homeProjectMeta")
+        footer.setWordWrap(False)
+        footer.setMaximumWidth(460)
+        footer.setToolTip(str(window.config.workspace))
+        footer.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        footer.setText(footer.fontMetrics().elidedText(
+            footer.text(), Qt.TextElideMode.ElideMiddle, footer.maximumWidth()
+        ))
+        root.addWidget(footer, alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
         self.setWidget(surface)
 
         self.new_button.clicked.connect(window.new_project)

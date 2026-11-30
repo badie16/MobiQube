@@ -166,6 +166,23 @@ def test_activity_trail(tmp_path):
     assert entries[0]["project_id"] == project.id
 
 
+def test_activity_entries_can_be_updated_and_cleared(tmp_path):
+    store = ProjectStore(_workspace(tmp_path))
+    project = store.create("P")
+    entry = store.add_activity(project.id, "Run SAST", status="running", params={"x": 1})
+    updated = store.update_activity(
+        project.id, entry["id"], status="finished", output={"ok": True}, elapsed="1.2s"
+    )
+    assert updated is not None
+    assert updated["status"] == "finished"
+    assert updated["output"] == {"ok": True}
+    assert updated["elapsed"] == "1.2s"
+    assert updated["params"] == {"x": 1}
+    assert store.update_activity(project.id, "missing", status="error") is None
+    store.clear_activity(project.id)
+    assert store.list_activity(project.id) == []
+
+
 def test_ephemeral_project_and_promote(tmp_path):
     store = ProjectStore(_workspace(tmp_path))
     quick = store.create(

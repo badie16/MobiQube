@@ -163,6 +163,7 @@ class Finding:
     rule_id: str
     title: str
     severity: str
+    source: str = ""
     confidence: str = "medium"
     path: str = ""
     line: int | None = None
@@ -186,6 +187,7 @@ class Finding:
             rule_id=str(data.get("rule_id") or "UNKNOWN"),
             title=str(data.get("title") or ""),
             severity=str(data.get("severity") or "info"),
+            source=str(data.get("source") or ""),
             confidence=str(data.get("confidence") or "medium"),
             path=str(data.get("path") or ""),
             line=int(line) if isinstance(line, (int, float)) else None,
@@ -572,6 +574,20 @@ class ProjectStore:
                 return findings
             return [finding for finding in findings if finding.state != "superseded"]
 
+    def delete_finding(self, project_id: str, finding_id: str) -> bool:
+        """Remove one finding from a project; returns False when it is absent."""
+        with self._lock:
+            directory = self._locate(project_id)
+            project = self._read_index(directory)
+            findings = self._read_findings(directory, project)
+            remaining = [finding for finding in findings if finding.id != finding_id]
+            if len(remaining) == len(findings):
+                return False
+            self._write_findings(directory, project, remaining)
+            project.updated_at = _utcnow()
+            self._write_index(directory, project)
+            return True
+
     # -- activity --------------------------------------------------------
 
     def add_activity(
@@ -581,6 +597,10 @@ class ProjectStore:
         *,
         details: str = "",
         status: str = "info",
+        params: Any = None,
+        output: Any = None,
+        log: str = "",
+        elapsed: str = "",
     ) -> dict[str, Any]:
         with self._lock:
             directory = self._locate(project_id)
@@ -593,10 +613,37 @@ class ProjectStore:
                 "message": message,
                 "details": details,
                 "status": status,
+                "params": params,
+                "output": output,
+                "log": log,
+                "elapsed": elapsed,
             }
             entries.append(entry)
             self._write_activity(directory, project, entries)
             return entry
+
+    def update_activity(
+        self, project_id: str, entry_id: str, **fields: Any
+    ) -> dict[str, Any] | None:
+        """Patch an existing activity entry; returns it, or None when unknown."""
+        with self._lock:
+            directory = self._locate(project_id)
+            project = self._read_index(directory)
+            entries = self._read_activity(directory, project)
+            for entry in entries:
+                if entry.get("id") == entry_id:
+                    for key, value in fields.items():
+                        if key != "id":
+                            entry[key] = value
+                    self._write_activity(directory, project, entries)
+                    return entry
+            return None
+
+    def clear_activity(self, project_id: str) -> None:
+        with self._lock:
+            directory = self._locate(project_id)
+            project = self._read_index(directory)
+            self._write_activity(directory, project, [])
 
     def list_activity(self, project_id: str) -> list[dict[str, Any]]:
         with self._lock:
@@ -747,6 +794,7 @@ class ProjectStore:
             rule_id="LEGACY",
             title=title,
             severity=severity,
+            source="legacy",
             confidence="low",
             path="",
             line=None,

@@ -62,6 +62,7 @@ from .project_view import ProjectView
 from .sast_view import SASTView
 from .session_tools import EngineStatusPane
 from .settings_view import SettingsView
+from .splash import StartupSplash
 from .tool_window import ToolWindow
 from .window_chrome import WindowButtons, WindowMenuBar
 from .worker import Worker
@@ -1425,8 +1426,12 @@ def run() -> int:
     from PyQt6.QtCore import QSettings
 
     theme.apply(app, QSettings().value("theme", theme.DEFAULT_MODE))
+    splash = StartupSplash()
+    splash.show()
+    app.processEvents()
     window = MainWindow(config)
     window.show()
+    splash.finish(window)
     return app.exec()
 
 

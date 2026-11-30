@@ -16,10 +16,11 @@ from __future__ import annotations
 import os
 import tomllib
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from platformdirs import PlatformDirs
-from pydantic import Field, field_validator
+from pydantic import Field, PrivateAttr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .exceptions import ConfigurationError
@@ -126,6 +127,7 @@ class Config(BaseSettings):
     """Top-level mobiqube configuration."""
 
     model_config = SettingsConfigDict(env_prefix="MOBIQUBE_", extra="ignore")
+    _source_path: Path | None = PrivateAttr(default=None)
 
     #: Directory for run artefacts (reports, pcaps, keys, logs).
     workspace: Path = Field(default_factory=lambda: Path(_DIRS.user_data_dir))
@@ -135,6 +137,10 @@ class Config(BaseSettings):
     proxy: ProxyConfig = Field(default_factory=ProxyConfig)
     frida: FridaConfig = Field(default_factory=FridaConfig)
     emulator: EmulatorConfig = Field(default_factory=EmulatorConfig)
+
+    @property
+    def source_path(self) -> Path | None:
+        return self._source_path
 
     # -- derived workspace sub-directories -------------------------------
 
@@ -175,11 +181,13 @@ class Config(BaseSettings):
 #: Each value is the field name on the corresponding config object.
 PERSISTED_FIELDS: dict[str, list[str]] = {
     "": ["workspace", "log_level"],
-    "mobsf": ["url", "port", "startup_timeout", "offline_profile", "use_system_jadx",
-              "api_only", "disable_authentication", "async_analysis",
+    "mobsf": ["url", "home", "host", "port", "startup_timeout", "in_process", "offline_profile",
+              "use_system_jadx", "api_only", "disable_authentication", "async_analysis",
               "domain_malware_scan", "vt_enabled"],
     "proxy": ["listen_host", "listen_port", "mode", "wireguard_port", "web_port"],
-    "emulator": ["avd_name", "api_level", "image_type", "abi", "headless", "boot_timeout"],
+    "emulator": ["sdk_root", "avd_name", "api_level", "image_type", "abi", "headless",
+                 "boot_timeout"],
+    "frida": ["server_dir", "device_id"],
 }
 
 
@@ -205,7 +213,9 @@ def dump_toml(config: Config) -> str:
         obj = getattr(config, section)
         lines += ["", f"[{section}]"]
         for field in fields:
-            lines.append(f"{field} = {_toml_value(getattr(obj, field))}")
+            value = getattr(obj, field)
+            if value is not None:
+                lines.append(f"{field} = {_toml_value(value)}")
     return "\n".join(lines) + "\n"
 
 
@@ -217,7 +227,15 @@ def save_config(config: Config, path: Path | str | None = None) -> Path:
     """
     target = Path(path).expanduser() if path else DEFAULT_CONFIG_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(dump_toml(config), encoding="utf-8")
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(dump_toml(config))
+            output.close()
+            temporary.replace(target)
+        finally:
+            output.close()
+            temporary.unlink(missing_ok=True)
     return target
 
 
@@ -281,4 +299,5 @@ def load_config(
         raise ConfigurationError(str(exc)) from exc
 
     config.workspace = config.workspace.expanduser()
+    config._source_path = path
     return config

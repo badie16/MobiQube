@@ -6,12 +6,24 @@ with a useful message on HTTP or transport failure.
 """
 from __future__ import annotations
 
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 from .exceptions import EngineError
+
+
+def is_local_mobsf_url(url: str) -> bool:
+    host = urlsplit(url).hostname
+    if host == "localhost":
+        return True
+    try:
+        return ip_address(host or "").is_loopback
+    except ValueError:
+        return False
 
 
 class MobSFClient:
@@ -78,6 +90,26 @@ class MobSFClient:
             return True
         except httpx.HTTPError:
             return False
+
+    def verify_connection(self) -> str:
+        """Check authentication and the shape of a read-only MobSF API response."""
+        try:
+            response = self._client.get("/api/v1/scans", params={"page": 1, "page_size": 1})
+            response.raise_for_status()
+            payload = response.json()
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status in {401, 403}:
+                return "MobSF rejected the API key."
+            return f"MobSF returned HTTP {status}."
+        except httpx.RequestError:
+            return "Could not connect. Check the server URL, network, and TLS certificate."
+        except ValueError:
+            return "The server did not return a MobSF JSON response."
+        if not isinstance(payload, dict) or not isinstance(payload.get("content"), list) \
+                or type(payload.get("count")) is not int:
+            return "The response did not match the MobSF scans API."
+        return "Connection verified. MobSF accepted the API key."
 
     def upload(self, file_path: Path) -> dict[str, Any]:
         """Upload an APK/IPA/APPX/ZIP; returns ``{hash, scan_type, file_name}``."""

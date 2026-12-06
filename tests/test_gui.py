@@ -71,6 +71,13 @@ def test_mainwindow_builds_all_tabs(qapp, tmp_path):
         "Activity",
         "Settings",
         "Source File",
+        "Frida Hooks",
+        "Runtime",
+        "App Data",
+        "Proxy",
+        "Network",
+        "Simulator",
+        "Project Overview",
         "Help",
     ]
     assert win.tabs.currentWidget() is win.home_view
@@ -148,9 +155,9 @@ def test_home_project_flows(qapp, tmp_path, monkeypatch):
     created = win.current_project
     assert created is not None and created.name == "source"
     assert {target.kind for target in created.targets} == {"source", "apk"}
-    assert win.tabs.currentWidget() is win.sast_view
+    assert win.tabs.currentWidget() is win.project_overview
     assert win.project_view.path.text() == str(folder)
-    assert win.sast_view.path.text() == str(apk)
+    assert not win.sast_view.path.text()
     assert (cfg.projects_dir / created.id / "project.json").is_file()
 
     # Open Project: reload the same project after clearing the current one.
@@ -300,11 +307,20 @@ def test_workspace_tools_float_without_replacing_analysis(qapp, tmp_path):
             if button.isVisible()
         }
         assert set(rail) == {
-            "Explorer", "Source Scan", "APK Analysis", "Findings", "Compare",
-            "Dynamic Analysis", "Devices", "Workflow", "Activity", "Engines", "Notifications",
+            "Explorer", "Source Scan", "APK Analysis", "Findings",
+            "Dynamic Analysis", "Devices", "Activity", "Engines", "Notifications",
         }
         assert rail["Activity"].parentWidget() is rail["Notifications"].parentWidget()
         assert rail["Engines"].parentWidget() is rail["Activity"].parentWidget()
+        menu_labels = {action.text().replace("&", "") for action in win.menuBar().actions()}
+        assert "Workflow" not in menu_labels
+        workflow = next(
+            action.menu() for action in win._scan_menu.actions() if action.text() == "Workflow"
+        )
+        assert [action.text() for action in workflow.actions()] == ["APK Assessment", "Recent Runs"]
+        recent = workflow.actions()[1].menu()
+        recent.aboutToShow.emit()
+        assert recent.actions()
         assert rail["Explorer"].parentWidget() is not rail["Activity"].parentWidget()
         top = {button.accessibleName(): button for button
                in win.menuBar().findChildren(QToolButton, "topIcon") if button.isVisible()}
@@ -366,7 +382,7 @@ def test_workspace_tools_float_without_replacing_analysis(qapp, tmp_path):
         win.hide()
 
 
-def test_session_tools_keep_the_device_view_and_screen_visible(qapp, tmp_path):
+def test_session_tools_open_as_documents_and_keep_the_device_screen_visible(qapp, tmp_path):
     cfg = load_config(workspace=tmp_path)
     cfg.ensure_dirs()
     win = _make_window(cfg)
@@ -375,15 +391,16 @@ def test_session_tools_keep_the_device_view_and_screen_visible(qapp, tmp_path):
     win.load_source_folder(str(tmp_path))
     _drain(qapp, win)
     try:
-        session = win.shell.session_tools
-        names = [session.tabs.tabText(i) for i in range(session.tabs.count())]
-        assert names == ["Frida Hooks", "Runtime", "App Data", "Proxy", "Network", "Simulator"]
-        assert not session.expanded
-        assert win.shell.target_rows["Source Scan"].isVisible()
-        assert win.shell.target_rows["APK Analysis"].isHidden()
         rail = {b.accessibleName(): b for b in win.shell.findChildren(QToolButton, "railButton")}
-        rail["Devices"].click()
         assert win.tabs.currentWidget() is win.project_view
+        assert rail["Source Scan"].isChecked()
+        rail["Explorer"].click()
+        assert win.tabs.currentWidget() is win.project_overview
+        project = win.workspace_sidebar.tree.topLevelItem(0)
+        assert project.child(0).child(0).text(0) == tmp_path.name
+        assert project.child(1).child(0).text(0).startswith("+ Add APK")
+        rail["Devices"].click()
+        assert win.tabs.currentWidget() is win.emulator_view
         tree = win.workspace_sidebar.tree
         tree.itemClicked.emit(tree.topLevelItem(0).child(0), 0)
         assert win.tabs.currentWidget() is win.emulator_view
@@ -391,19 +408,21 @@ def test_session_tools_keep_the_device_view_and_screen_visible(qapp, tmp_path):
         # Keep this check independent of a real Android device or emulator.
         win.screen_dock.setWidget(QLabel("Device screen fixture"))
         win.screen_dock.show()
+        rail["Dynamic Analysis"].click()
+        assert win.tabs.currentWidget() is win.dast_view
+        tools = tree.topLevelItem(1)
+        names = [tools.child(i).text(0) for i in range(tools.childCount())]
+        assert names == ["Frida Hooks", "Runtime", "App Data", "Proxy", "Network", "Simulator"]
         for index, tool in enumerate(names):
-            session.open_tool(tool)
-            assert session.expanded
-            assert session.pages.currentIndex() == index
-            assert win.tabs.currentWidget() is win.emulator_view
+            tree.itemClicked.emit(tools.child(index), 0)
+            assert win.tabs.currentWidget() is win.session_pages[tool]
+            assert win.shell.documents.tabText(win.shell.documents.currentIndex()) == tool
             assert win.screen_dock.isVisible()
-        qapp.processEvents()
-        splitter = session.parentWidget()
-        editor_size, panel_size = splitter.sizes()
-        splitter.setSizes([editor_size - 45, panel_size + 45])
-        assert splitter.sizes()[1] > panel_size
-        session.hide_panel()
-        assert session.pages.isHidden() and win.screen_dock.isVisible()
+        count = win.shell.documents.count()
+        advanced = {action.text(): action for action in win.advanced_menu.actions()}
+        advanced["Frida Hooks"].trigger()
+        assert win.tabs.currentWidget() is win.session_pages["Frida Hooks"]
+        assert win.shell.documents.count() == count
         _drain(qapp, win)
     finally:
         win.screen_dock.hide()
@@ -424,9 +443,9 @@ def test_workspace_menu_dismisses_on_click_outside(qapp, tmp_path):
     bar = win.menuBar()
     file_action = bar.actions()[0]
     file_menu = file_action.menu()
-    details = win.project_view.details.viewport()
+    workspace = win.project_view
     try:
-        for target, point in ((details, details.rect().center()),
+        for target, point in ((workspace, workspace.rect().center()),
                               (bar, QPoint(bar.width() // 2, bar.height() // 2))):
             QTest.mouseClick(bar, Qt.MouseButton.LeftButton,
                              pos=bar.actionGeometry(file_action).center())
@@ -472,17 +491,264 @@ def test_source_scan_desktop_uses_project_engine(qapp, tmp_path):
     (target / "api.ts").write_text('const url = "http://example.org";')
     win = _make_window(cfg)
     view = win.project_view
-    view.path.setText(str(target))
+    win.load_source_folder(str(target))
     view.scan.click()
     _drain(qapp, win)
     assert view.report == win.engine("project").scan(str(target))
-    assert view.table.item(0, 0).text() == "CLEARTEXT_HTTP_LITERAL"
+    assert view.table.item(0, 0).text() == "Potential Finding"
+    assert view.table.item(0, 0).data(Qt.ItemDataRole.UserRole) == "potential"
+    assert view.table.item(0, 1).text() == "CLEARTEXT_HTTP_LITERAL"
+    assert win.findings_view.table.item(0, 3).text() == "CLEARTEXT_HTTP_LITERAL"
     assert view.coverage.rowCount() == len(view.report["rules"])
-    assert view.export.isEnabled()
+    assert not view.tabs.isHidden()
     assert "MASVS-NETWORK-1" in view.details.toPlainText()
     view.search.setText("missing-file")
     assert view.table.isRowHidden(0)
     assert "No findings match" in view.details.toPlainText()
+
+
+def test_explorer_opens_source_code_preview(qapp, tmp_path):
+    from mobiqube.projects import Target
+
+    win = _make_window(load_config(workspace=tmp_path / "workspace"))
+    root = tmp_path / "checkout"
+    source = root / "src" / "example.py"
+    source.parent.mkdir(parents=True)
+    text = (
+        '"""Module description.\n\nSecond paragraph.\n"""\n'
+        "from pathlib import Path  # local path\n"
+    )
+    source.write_text(text, encoding="utf-8")
+    project = win.project_store.create(
+        "Source preview", [Target(id="", kind="source", path=str(root))],
+    )
+    win.open_project(project.id)
+    win.show()
+    tree = win.workspace_sidebar.tree
+    target = tree.topLevelItem(0).child(0).child(0)
+    target.setExpanded(True)
+    directory = target.child(0)
+    directory.setExpanded(True)
+    tree.itemDoubleClicked.emit(directory.child(0), 0)
+    preview = win.source_file
+    editor = preview.editor
+
+    assert win.tabs.currentWidget() is preview
+    assert win.shell.category_buttons["Explorer"].isChecked()
+    assert preview.breadcrumb.text() == "src › example.py"
+    assert preview.breadcrumb.toolTip() == str(source)
+    assert editor.isReadOnly() and editor.numbers.isVisible()
+    assert editor.toPlainText() == text
+    assert not preview.notice.isVisible()
+    assert editor.document().findBlockByNumber(1).userState() == 1
+    assert editor.document().findBlockByNumber(3).userState() == 0
+    import_line = editor.document().findBlockByNumber(4)
+    colors = {span.format.foreground().color().name() for span in import_line.layout().formats()}
+    assert len(colors) == 2
+
+    large = root / "large.txt"
+    large.write_bytes(b"A" * (256 * 1024 + 1))
+    win.show_source_file(str(root), str(large))
+    assert preview.notice.isVisible()
+    assert editor.toPlainText() == "A" * (256 * 1024)
+    assert editor.document().firstBlock().layout().formats() == []
+    win.hide()
+
+
+@pytest.mark.parametrize("color_mode", ["dark", "light"])
+def test_source_scan_workspace_history_filters_and_export(qapp, tmp_path, monkeypatch, color_mode):
+    from time import time
+
+    from PyQt6.QtWidgets import QFileDialog
+
+    from mobiqube.gui.theme import DARK, LIGHT, _stylesheet
+    from mobiqube.projects import Target
+
+    win = _make_window(load_config(workspace=tmp_path / "workspace"))
+    root = tmp_path / "source"
+    other = tmp_path / "empty"
+    root.mkdir()
+    other.mkdir()
+    source = root / "Api.kt"
+    source.write_text("first line\nsecond line\n", encoding="utf-8")
+    os.utime(source, (time() - 120, time() - 120))
+    project = win.project_store.create("Source history", [
+        Target(id="", kind="source", path=str(folder)) for folder in (root, other)
+    ])
+    older = {
+        "project": {"path": str(root)},
+        "summary": {"files_checked": 1, "files_skipped": 1},
+        "findings": [
+            {"rule_id": "LONG_ORIGINAL_RULE_IDENTIFIER", "status": "potential",
+             "path": source.name, "line": 2, "message": "Original message",
+             "remediation": "Original remediation"},
+            {"rule_id": "REVIEW_RULE", "status": "review", "path": "../outside.kt", "line": 1},
+        ],
+        "rules": [{"rule_id": "LONG_ORIGINAL_RULE_IDENTIFIER", "status": "partial",
+                   "files_checked": 1, "files_skipped": 1, "findings": 1,
+                   "owasp": {"masvs": "MASVS-NETWORK-1"}}],
+        "skipped_files": [
+            {"path": "Ignored.kt", "rule_id": "REVIEW_RULE", "reason": "unreadable_file"},
+        ],
+    }
+    latest = {
+        "project": {"path": str(root)}, "summary": {"files_checked": 3, "files_skipped": 0},
+        "findings": [], "rules": [], "skipped_files": [],
+    }
+    for report in (older, latest):
+        win.project_store.add_scan(project.id, target_id=project.targets[0].id, engine="project",
+                                   action="scan", raw=report)
+    win.open_project(project.id)
+    win.setStyleSheet(_stylesheet(DARK if color_mode == "dark" else LIGHT))
+    win.resize(900, 740)
+    win.show()
+    shell, view = win.shell, win.project_view
+    shell.category_buttons["Source Scan"].click()
+    _drain(qapp, win)
+    assert win.tabs.currentWidget() is view
+    assert shell.category_buttons["Source Scan"].isChecked()
+    assert not win.workspace_sidebar.isVisible()
+    assert [view.tabs.tabText(i) for i in range(view.tabs.count())] == [
+        "Findings (0)", "Rule Coverage (0)", "Skipped Files (0)", "Raw JSON",
+    ]
+    assert view.report == latest and view.history.count() == 2
+    assert view.add_source.isHidden()
+    assert not view.path.hasFrame()
+    history_position = view.history.mapTo(view, view.history.rect().center())
+    scan_position = view.scan.mapTo(view, view.scan.rect().center())
+    assert abs(history_position.y() - scan_position.y()) <= 1
+    assert history_position.x() < scan_position.x()
+    assert view.counters["Files Checked"].text() == "3"
+    assert view.finding_empty.text() == "No findings reported."
+    assert view.skipped_empty.text() == "No skipped files."
+
+    view.history.activated.emit(1)
+    _drain(qapp, win)
+    assert view.report == older
+    assert view.breadcrumb.text() == "Source Analysis / source"
+    assert view.tabs.tabText(0) == "Findings (2)"
+    assert view.tabs.tabText(2) == "Skipped Files (1)"
+    assert [counter.text() for counter in view.counters.values()] == ["1", "1", "1", "1"]
+    assert view.coverage.item(0, 1).text() == "partial"
+    assert view.skipped.item(0, 1).text() == "unreadable_file"
+    view.skipped_search.setText("missing")
+    assert view.skipped.isRowHidden(0)
+    assert "match the search" in view.skipped_empty.text()
+    assert "MASVS-NETWORK-1" in view.details.toPlainText()
+    assert view.open_source.isVisible()
+    view.open_source.click()
+    assert win.tabs.currentWidget() is win.source_file
+    assert win.source_file.editor.textCursor().block().text() == "second line"
+    assert win.workspace_sidebar.isVisible()
+    assert shell.category_buttons["Explorer"].isChecked()
+    shell.category_buttons["Source Scan"].click()
+    assert view.history.currentIndex() == 1
+    view.status_filter.setCurrentIndex(view.status_filter.findData("review"))
+    assert view.table.isRowHidden(0) and not view.table.isRowHidden(1)
+    assert not view.open_source.isVisible()
+    view.search.setText("missing")
+    assert view.finding_count.text() == "0 of 2 results"
+    assert "No findings match" in view.finding_empty.text()
+    view.status_filter.setCurrentIndex(0)
+    os.utime(source, (time() + 120, time() + 120))
+    view.search.clear()
+    assert not view.open_source.isVisible()
+    assert "modified after the scan" in view.details.toPlainText()
+    close = view.finding_panel.findChild(QToolButton, "apkInspectorClose")
+    close.click()
+    assert not view.finding_panel.isVisible()
+    view.table.cellClicked.emit(0, 0)
+    assert view.finding_panel.isVisible()
+
+    view.tabs.setCurrentWidget(view.json_view)
+    win._focus_top_search()
+    assert view.json_view.search.hasFocus()
+    assert view.json_view.editor.isReadOnly()
+    assert json.loads(view.json_view.editor.toPlainText()) == older
+    copy = next(button for button in view.json_view.findChildren(QPushButton)
+                if button.text() == "Copy JSON")
+    copy.click()
+    assert json.loads(qapp.clipboard().text()) == older
+    exported = tmp_path / "saved.json"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(exported), ""))
+    monkeypatch.setattr("mobiqube.gui.apk_widgets.confirm_raw_export", lambda _parent: True)
+    view.json_view.save_report()
+    assert json.loads(exported.read_text(encoding="utf-8")) == older
+
+    win.workspace_sidebar.open_project_target("source", str(other))
+    assert view.path.text() == str(other)
+    assert view.report is None and view.history.count() == 0
+    assert view.metrics.isHidden() and view.tabs.isHidden()
+    assert view.scan.text() == "Run Scan"
+    assert view.summary.text() == "No saved scan for this source folder."
+    view.path.clear()
+    assert not view.scan.isEnabled()
+    assert view.add_source.isVisible()
+    assert view.summary.text() == "Choose a source folder to start."
+    assert len(win.project_store.get(project.id).scans) == 2
+    win.hide()
+
+
+def test_source_scan_keeps_async_results_with_the_submitted_project(qapp, tmp_path, monkeypatch):
+    from mobiqube.projects import Target
+
+    win = _make_window(load_config(workspace=tmp_path / "workspace"))
+    root = tmp_path / "shared-source"
+    root.mkdir()
+    first, second = [
+        win.project_store.create(name, [Target(id="", kind="source", path=str(root))])
+        for name in ("First", "Second")
+    ]
+    initial = {
+        "project": {"path": str(root)}, "summary": {"files_checked": 1},
+        "findings": [], "rules": [], "skipped_files": [],
+    }
+    win.project_store.add_scan(first.id, target_id=first.targets[0].id, engine="project",
+                               action="scan", raw=initial)
+    queued = []
+    submit = win.submit
+
+    def delay(work, *args, **options):
+        history_read = work.__qualname__.startswith("ProjectView._load_history")
+        if options.get("label") == "Source Scan" or history_read:
+            queued.append((work, options))
+        else:
+            submit(work, *args, **options)
+
+    monkeypatch.setattr(win, "submit", delay)
+    win.open_project(first.id)
+    win.show()
+    view = win.project_view
+    assert not queued
+    win.shell.open_page(view)
+    load, options = queued.pop()
+    win.open_project(second.id)
+    win.shell.open_page(view)
+    options["on_result"](load())
+    assert view.report is None and view.history.count() == 0
+    win.open_project(first.id)
+    win.shell.open_page(view)
+    load, options = queued.pop()
+    options["on_result"](load())
+    assert view.report == initial
+    view.scan.click()
+    assert view.summary.text() == "Scan running…"
+    _, options = queued.pop()
+    win.open_project(second.id)
+    win.shell.open_page(view)
+    completed = {**initial, "summary": {"files_checked": 7}}
+    options["on_result"](completed)
+    assert view.report is None and view.history.count() == 0
+    assert len(win.project_store.get(first.id).scans) == 2
+    assert not win.project_store.get(second.id).scans
+
+    view.scan.click()
+    _, options = queued.pop()
+    options["on_error"]("Fixture scan failure")
+    assert view.summary.text() == "Scan failed: Fixture scan failure"
+    assert view.scan.isEnabled() and view.tabs.isHidden()
+    assert view.metrics.isHidden()
+    win.hide()
 
 
 def test_compare_desktop_uses_project_engine(qapp, tmp_path):
@@ -534,7 +800,7 @@ def test_sast_view_has_all_analyzer_tabs(qapp, tmp_path):
 def _hooks_view(win):
     from mobiqube.gui.hooks_view import HooksView
 
-    return win.shell.session_tools.findChild(HooksView)
+    return win.session_pages["Frida Hooks"].findChild(HooksView)
 
 
 def test_hook_library_loads_into_combo(qapp, tmp_path):
@@ -592,7 +858,14 @@ def test_sast_view_populates_tables(qapp, tmp_path):
             "warning": [], "info": [],
         },
         "permissions": {"android.permission.INTERNET": {"status": "normal", "info": "net"}},
-        "certificate_analysis": {"certificate_findings": [["info", "signed", "ok"]]},
+        "certificate_analysis": {
+            "certificate_findings": [["info", "signed", "ok"]],
+            "certificate_info": (
+                "X.509 Subject: Example\nIssuer: Test issuer\n"
+                "Valid From: 2020-07-12 03:28:29+05:30\n"
+                "v1 signature: True\nv2 signature: False\nv3 signature: unrecognized\n"
+            ),
+        },
         "manifest_analysis": {
             "manifest_findings": [{"severity": "high", "title": "t", "description": "d"}]
         },
@@ -602,9 +875,21 @@ def test_sast_view_populates_tables(qapp, tmp_path):
         "files": ["a/b.txt", "c.xml"],
     }
     win.sast_view._populate(ctx)
-    assert "42" in win.sast_view.summary.text()
+    assert win.sast_view.security_values["Security score"].text() == "42/100"
     assert win.sast_view.t_findings.rowCount() == 1
     assert win.sast_view.t_perms.rowCount() == 1
+    assert win.sast_view.certificate_metadata.rows["Issuer"][1].text() == "Test issuer"
+    view = win.sast_view
+    assert view.certificate_metadata.rows["Valid from"][1].text().endswith("UTC+05:30")
+    assert [view.certificate_schemes[key].text() for key in ("v1", "v2", "v3", "v4")] == [
+        "V1   Present", "V2   Absent", "V3   Unknown", "V4   Unknown",
+    ]
+    view.select_report_section("Certificate")
+    assert view.certificate_info.isHidden()
+    view.certificate_toggle.click()
+    assert not view.certificate_info.isHidden()
+    view.certificate_copy.click()
+    assert qapp.clipboard().text() == ctx["certificate_analysis"]["certificate_info"]
     sections = win.sast_view.sections
     sections.setCurrentItem(sections.findItems("Permissions", Qt.MatchFlag.MatchExactly)[0])
     win.sast_view.t_perms.selectRow(0)
@@ -814,19 +1099,25 @@ def test_window_geometry_is_remembered(qapp, tmp_path):
 
 
 def test_findings_filter_hides_nonmatching_rows(qapp, tmp_path):
+    from mobiqube.projects import Finding
+
     cfg = load_config(workspace=tmp_path)
     cfg.ensure_dirs()
     win = _make_window(cfg)
     _drain(qapp, win)
     fv = win.findings_view
-    fv._fill([
-        {"severity": "high", "source": "sast", "title": "SQL injection", "id": "1"},
-        {"severity": "info", "source": "manual", "title": "verbose logging", "id": "2"},
+    project = win.project_store.create("Findings", [])
+    win.project_store.add_findings(project.id, [
+        Finding(id="1", severity="high", source="manual", title="Manifest setting",
+                target_id="", scan_id="", rule_id="A"),
+        Finding(id="2", severity="info", source="manual", title="Review logging",
+                target_id="", scan_id="", rule_id="B"),
     ])
-    fv.search.edit.setText("sql")
+    win.open_project(project.id)
+    fv.search.setText("manifest")
     assert not fv.table.isRowHidden(0)
     assert fv.table.isRowHidden(1)
-    fv.search.edit.clear()
+    fv.search.clear()
     assert not fv.table.isRowHidden(1)
 
 
@@ -1055,26 +1346,22 @@ def _make_project(win, name, folder, kind="source"):
 
 
 def test_findings_view_is_scoped_to_the_current_project(qapp, tmp_path):
-    from mobiqube.projects import Finding
-
     cfg = load_config(workspace=tmp_path)
     cfg.ensure_dirs()
     win = _make_window(cfg)
     _drain(qapp, win)
     alpha = _make_project(win, "Alpha", tmp_path / "alpha")
     beta = _make_project(win, "Beta", tmp_path / "beta")
-    win.project_store.add_findings(alpha.id, [Finding(
-        id="finding-alpha", scan_id="scan-001", target_id=alpha.targets[0].id,
-        rule_id="RULE_A", title="Only Alpha", severity="high", source="source",
-    )])
-    win.project_store.add_findings(beta.id, [Finding(
-        id="finding-beta", scan_id="scan-001", target_id=beta.targets[0].id,
-        rule_id="RULE_B", title="Only Beta", severity="warning", source="source",
-    )])
+    for project in (alpha, beta):
+        finding = {"rule_id": "RULE", "status": "potential", "title": f"Only {project.name}"}
+        win.project_store.add_scan(
+            project.id, target_id=project.targets[0].id, engine="project", action="scan",
+            raw={"findings": [finding]},
+        )
 
     def titles():
         view = win.findings_view
-        return [view.table.item(row, 2).text() for row in range(view.table.rowCount())]
+        return [view.table.item(row, 3).text() for row in range(view.table.rowCount())]
 
     win.open_project(alpha.id)
     assert titles() == ["Only Alpha"]
@@ -1083,6 +1370,275 @@ def test_findings_view_is_scoped_to_the_current_project(qapp, tmp_path):
     win.current_project = None
     win.findings_view.refresh()
     assert titles() == []
+
+
+@pytest.mark.parametrize("color_mode", ["dark", "light"])
+def test_findings_registry_original_scan_and_filters(qapp, tmp_path, color_mode):
+    from PyQt6.QtCore import QPoint, QPointF
+    from PyQt6.QtGui import QWheelEvent
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QFrame
+
+    from mobiqube.gui.theme import DARK, LIGHT, _stylesheet
+    from mobiqube.projects import Target
+
+    win = _make_window(load_config(workspace=tmp_path / "workspace"))
+    source, apk = tmp_path / "example", tmp_path / "example.apk"
+    source.mkdir()
+    apk.touch()
+    project = win.project_store.create("Registry", [
+        Target(id="", kind="source", path=str(source)),
+        Target(id="", kind="apk", path=str(apk)),
+    ])
+    older = win.project_store.add_scan(
+        project.id, target_id=project.targets[0].id, engine="project", action="scan",
+        raw={"project": {"path": str(source)}, "findings": []},
+    )
+    source_scan = win.project_store.add_scan(
+        project.id, target_id=project.targets[0].id, engine="project", action="scan",
+        raw={"project": {"path": str(source)}, "findings": [
+            {"rule_id": "ORIGINAL_RULE", "status": "potential", "finding_id": "original",
+             "path": "app.kt", "line": 12, "message": "Original description",
+             "remediation": "Original advice"},
+        ], "rules": [{"rule_id": "ORIGINAL_RULE", "owasp": {"masvs": "MASVS-NETWORK-1"}}]},
+    )
+    older_apk = win.project_store.add_scan(
+        project.id, target_id=project.targets[1].id, engine="sast", action="scan",
+        raw={"file_name": apk.name, "appsec": {}},
+    )
+    apk_scan = win.project_store.add_scan(
+        project.id, target_id=project.targets[1].id, engine="sast", action="scan",
+        raw={"file_name": apk.name, "appsec": {
+            "high": [{"title": "Repeated title", "description": "First record"},
+                     {"title": "Repeated title", "description": "Second record"}],
+            "hotspot": [{"title": "Review this setting"}],
+            "secure": [{"title": "Positive result"}],
+        }},
+    )
+    win.open_project(project.id)
+    win.setStyleSheet(_stylesheet(DARK if color_mode == "dark" else LIGHT))
+    win.resize(1120, 720)
+    win.show()
+    win.shell.category_buttons["Findings"].click()
+    _drain(qapp, win)
+    view, sidebar = win.findings_view, win.workspace_sidebar
+    assert win.tabs.currentWidget() is view and sidebar.category == "Findings"
+    assert view.findings_count == 4
+    assert view.metric_labels[""].text() == "4"
+    assert view.metric_labels["high"].text() == "2"
+    assert view.generate.isEnabled() and view.inspector.isHidden()
+    assert not hasattr(view, "import_button")
+    for combo in view.filters:
+        combo.setFocus()
+        center = combo.rect().center()
+        wheel = QWheelEvent(
+            QPointF(center), QPointF(combo.mapToGlobal(center)), QPoint(), QPoint(0, -120),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        qapp.sendEvent(combo, wheel)
+        assert combo.currentIndex() == 0
+    assert view.result_count.text() == "4 results"
+    assert len(win.project_store.get(project.id).scans) == 4
+
+    sources = sidebar.tree.topLevelItem(1)
+    source_row = next(sources.child(i) for i in range(sources.childCount())
+                      if sources.child(i).text(0) == "Source Scan")
+    view._select_all()
+    view.table.setCurrentCell(0, 3)
+    assert view.copy_selected.isVisible() and view.inspector.isVisible()
+    sidebar.tree.itemClicked.emit(source_row, 0)
+    assert not view._checked_ids() and not view._selected()
+    assert view.copy_selected.isHidden() and view.inspector.isHidden()
+    assert view.source_filter.currentData() == "source"
+    assert view.result_count.text() == "1 result"
+    assert view.metric_labels[""].text() == "1"
+    assert view.metric_labels["high"].text() == "0"
+    assert view.metric_labels["warning"].text() == "1"
+    view.target_filter.setCurrentIndex(view.target_filter.findData(project.targets[1].id))
+    assert view.empty.text() == "No findings match these filters."
+    assert view.metric_labels[""].text() == "0"
+    assert sidebar.tree.currentItem().text(0) == apk.name
+    view.clear_filters.click()
+    assert sidebar.tree.currentItem().text(0) == "All Findings"
+    assert view.metric_labels[""].text() == "4"
+    view.set_sidebar_filter(target=project.targets[1].id)
+    assert view.metric_labels[""].text() == "3"
+    assert view.metric_labels["high"].text() == "2"
+    view.clear_filters.click()
+    view.severity_filter.setCurrentIndex(view.severity_filter.findData("hotspot"))
+    assert view.result_count.text() == "1 result"
+    view.search.setText("nonmatching text")
+    view.search.setFocus()
+    QTest.keyClick(view.search, Qt.Key.Key_Escape)
+    assert view.result_count.text() == "1 result"
+    view.clear_filters.click()
+    view.set_sidebar_filter(source="source")
+    row = view._visible_rows()[0]
+    view.table.setCurrentCell(row, 3)
+    view.table.item(row, 0).setCheckState(Qt.CheckState.Checked)
+    assert view.copy_selected.isVisible() and view.delete_selected.isHidden()
+    view.copy_selected.click()
+    assert json.loads(qapp.clipboard().text())[0]["scan_id"] == source_scan.id
+    assert not view.inspector.isHidden()
+    assert view.inspector.finding_category.text().endswith("Potential Finding")
+    assert view.inspector.finding_description.text() == "Original description"
+    assert view.inspector.raw_value.isHidden()
+    view.inspector.raw_toggle.click()
+    assert json.loads(view.inspector.raw_value.toPlainText())["validation_status"] == "potential"
+    assert view.inspector.related.isVisible()
+    view.inspector.related.click()
+    _drain(qapp, win)
+    assert win.tabs.currentWidget() is win.project_view
+    assert win.project_view.history.currentData() == source_scan.report_file
+    assert win.project_view.report["findings"][0]["message"] == "Original description"
+    history = win.project_view.history
+    history.activated.emit(history.findData(older.report_file))
+    _drain(qapp, win)
+    assert win.project_view.report["findings"] == []
+    assert {finding.scan_id for finding in view._findings.values()} == {source_scan.id, apk_scan.id}
+    win.shell.category_buttons["Findings"].click()
+    assert not view._checked_ids() and not view._selected()
+    assert view.copy_selected.isHidden() and view.inspector.isHidden()
+    view.set_sidebar_filter(source="sast")
+    view.table.setCurrentCell(view._visible_rows()[0], 3)
+    assert view.inspector.related.isVisible()
+    view.inspector.related.click()
+    _drain(qapp, win)
+    assert win.tabs.currentWidget() is win.sast_view
+    assert win.sast_view.history.currentData() == apk_scan.report_file
+    assert len(win.sast_view.loaded_report["appsec"]["high"]) == 2
+    history = win.sast_view.history
+    history.activated.emit(history.findData(older_apk.report_file))
+    _drain(qapp, win)
+    assert win.sast_view.loaded_report["appsec"] == {}
+    assert {finding.scan_id for finding in view._findings.values()} == {source_scan.id, apk_scan.id}
+    win.shell.category_buttons["Findings"].click()
+    assert win.shell.category_buttons["Findings"].isChecked()
+    assert sidebar.findings_header.isVisible()
+    handle = win.shell.findChild(QFrame, "findingsSidebarHandle")
+    assert handle.isVisible()
+    handle.resized.emit(245)
+    win.resize(960, 680)
+    qapp.processEvents()
+    assert sidebar.parentWidget().width() == 245
+    assert view.table.isVisible() and sidebar.tree.isVisible()
+    win.hide()
+
+
+def test_findings_registry_manual_selection_deletion_and_report_scopes(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QDialog, QMessageBox
+
+    from mobiqube.gui.finding_dialogs import AddFindingDialog, GenerateReportDialog
+    win = _make_window(load_config(workspace=tmp_path / "workspace"))
+    project = _make_project(win, "Registry exports", tmp_path / "example")
+    win.project_store.add_scan(
+        project.id, target_id=project.targets[0].id, engine="project", action="scan",
+        raw={"findings": [{"rule_id": "OLDER", "title": "Historical title"}]},
+    )
+    scan = win.project_store.add_scan(
+        project.id, target_id=project.targets[0].id, engine="project", action="scan",
+        raw={"findings": [{"rule_id": "RULE", "title": "Recorded title", "status": "potential"}]},
+    )
+    win.open_project(project.id)
+    win.show()
+    win.shell.category_buttons["Findings"].click()
+    view = win.findings_view
+
+    def create(dialog):
+        assert not dialog.save.isEnabled()
+        dialog.title.setText("Manual title")
+        dialog.severity.setCurrentIndex(dialog.severity.findData("info"))
+        dialog.path.setText("fixture.kt")
+        dialog.remediation.setPlainText("Original advice")
+        assert dialog.save.isEnabled()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(AddFindingDialog, "exec", create)
+    view.add_button.click()
+    manual = next(finding for finding in view._findings.values() if finding.source == "manual")
+    assert not manual.target_id and not manual.scan_id and manual.path == "fixture.kt"
+    assert view.source_filter.findText("Manual Findings") >= 0
+    view._select_all()
+    assert len(view._selected()) == 2
+    assert view.copy_selected.isVisible() and view.delete_selected.isVisible()
+    view._select_all()
+    assert not view._selected()
+    assert view.copy_selected.isHidden() and view.delete_selected.isHidden()
+    monkeypatch.setattr(
+        "mobiqube.gui.findings_view.confirm_raw_export", lambda _parent, **_options: True,
+    )
+    output = tmp_path / "report.json"
+
+    def export_dialog(dialog):
+        formats = dialog.formats
+        options = {button.property("key"): button for button in dialog.scopes.buttons()}
+        assert [formats.itemText(index) for index in range(formats.count())] == [
+            "PDF", "HTML", "JSON", "CSV", "XLSX", "Markdown",
+        ]
+        if formats.model().item(0).isEnabled():
+            assert dialog.format() == "pdf"
+        assert options["all"].text() == "All current findings"
+        assert options["selected"].isEnabled() == bool(dialog.counts["selected"])
+        original = dialog.output()
+        formats.setCurrentIndex(formats.findData("json"))
+        assert dialog.generate.text() == "Generate JSON"
+        assert dialog.output() == original.with_suffix(".json")
+        options[scope].click()
+        dialog.path.setText(str(output))
+        assert dialog.generate.isEnabled()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(GenerateReportDialog, "exec", export_dialog)
+    for scope, expected in (("all", 2), ("filtered", 1), ("selected", 1)):
+        view.search.setText("manual" if scope == "filtered" else "")
+        if scope == "selected":
+            visible = view._visible_rows()
+            row = next(row for row in visible if view._finding_at(row).source == "source")
+            view.table.item(row, 0).setCheckState(Qt.CheckState.Checked)
+        output = tmp_path / f"{scope}.json"
+        view.generate.click()
+        _drain(qapp, win)
+        report = json.loads(output.read_text(encoding="utf-8"))
+        assert report["meta"]["scope"] == scope and len(report["findings"]) == expected
+        assert all(finding["title"] != "Historical title" for finding in report["findings"])
+        if scope == "selected":
+            assert report["findings"][0]["validation_status"] == "potential"
+
+    def fail_export(_entries, _fmt, path, **_options):
+        path.write_text("unfinished")
+        raise OSError("Fixture destination failure")
+
+    output = tmp_path / "failed.json"
+    monkeypatch.setattr("mobiqube.gui.findings_view.reporting.generate", fail_export)
+    view.generate.click()
+    _drain(qapp, win)
+    assert "Report generation failed" in view.message.text()
+    assert not output.exists() and not list(tmp_path.glob(".failed.json.*.tmp"))
+
+    prompts = []
+
+    def confirm(_parent, _title, text, *_args):
+        prompts.append(text)
+        return answer
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    answer = QMessageBox.StandardButton.Cancel
+    view._delete()
+    assert view.findings_count == 2 and not prompts
+    manual_row = next(
+        row for row in view._visible_rows() if view._finding_at(row).source == "manual"
+    )
+    view.table.item(manual_row, 0).setCheckState(Qt.CheckState.Checked)
+    assert view.delete_selected.isVisible()
+    view.delete_selected.click()
+    assert view.findings_count == 2 and "Delete 1 manual finding" in prompts[-1]
+    answer = QMessageBox.StandardButton.Yes
+    view.delete_selected.click()
+    assert view.findings_count == 1
+    assert next(iter(view._findings.values())).scan_id == scan.id
+    assert (win.project_store.project_dir(project.id) / scan.report_file).is_file()
+    win.hide()
 
 
 def test_source_scan_is_recorded_in_the_project(qapp, tmp_path):
@@ -1112,19 +1668,22 @@ def test_source_scan_is_recorded_in_the_project(qapp, tmp_path):
         "skipped_files": [],
     }
     win.record_source_scan(report, str(tmp_path / "app"))
-    findings = win.project_store.list_findings(project.id)
+    assert win.project_store.list_findings(project.id) == []
+    findings = list(win.findings_view._findings.values())
     assert [finding.title for finding in findings] == ["CLEARTEXT_HTTP_LITERAL"]
     assert findings[0].severity == "warning"
+    assert findings[0].validation_status == "potential"
     assert findings[0].source == "source"
     stored = win.project_store.get(project.id)
     assert stored is not None and len(stored.scans) == 1
     assert stored.scans[0].engine == "project"
     assert (win.project_store.project_dir(project.id) / stored.scans[0].report_file).is_file()
-    win.findings_view.refresh()
     assert win.findings_view.table.rowCount() == 1
 
 
-def test_sast_scan_findings_are_stored_once_per_hash(qapp, tmp_path):
+def test_sast_rescan_refreshes_findings_without_copying_records(qapp, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
     cfg = load_config(workspace=tmp_path)
     cfg.ensure_dirs()
     win = _make_window(cfg)
@@ -1145,23 +1704,29 @@ def test_sast_scan_findings_are_stored_once_per_hash(qapp, tmp_path):
             "info": [],
         },
     }
-    cfg.reports_dir.mkdir(parents=True, exist_ok=True)
-    (cfg.reports_dir / "deadbeef.json").write_text(json.dumps(report), encoding="utf-8")
     win.load_app(str(apk))
     project = win.current_project
     assert project is not None
-    win.import_scan_findings("deadbeef")
+    engine = SimpleNamespace(
+        scan=lambda *args, **kwargs: {"hash": "deadbeef"}, report=lambda _: report,
+    )
+    monkeypatch.setattr(win, "engine", lambda _name: engine)
+    win.sast_view.run_analysis()
     _drain(qapp, win)
-    findings = win.project_store.list_findings(project.id)
+    findings = list(win.findings_view._findings.values())
     assert [finding.title for finding in findings] == ["Debug enabled"]
     assert findings[0].severity == "high" and findings[0].source == "sast"
     stored = win.project_store.get(project.id)
     assert stored is not None and len(stored.scans) == 1
     assert stored.scans[0].summary["security_score"] == 42
 
-    win.import_scan_findings("deadbeef")
+    first = stored.scans[0].report_file
+    report = {"hash": "deadbeef", "file_name": apk.name, "appsec": {}}
+    win.sast_view.run_analysis()
     _drain(qapp, win)
-    assert len(win.project_store.get(project.id).scans) == 1
+    assert len(win.project_store.get(project.id).scans) == 2
+    assert not win.findings_view._findings and win.project_store.list_findings(project.id) == []
+    assert (win.project_store.project_dir(project.id) / first).is_file()
 
 
 def test_activity_view_shows_only_the_current_project(qapp, tmp_path):
@@ -1204,3 +1769,724 @@ def test_labelled_tasks_are_written_to_the_open_project(qapp, tmp_path):
         for row in range(win.activity_view.table.rowCount())
     }
     assert "Project task" in labels
+
+
+@pytest.mark.parametrize(
+    "has_source,has_apk", [(False, False), (True, False), (False, True), (True, True)],
+)
+def test_open_project_shows_explorer_without_analysis(qapp, tmp_path, has_source, has_apk):
+    from mobiqube.projects import Target
+
+    win = _make_window(load_config(workspace=tmp_path))
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "example.txt").write_text("example", encoding="utf-8")
+    apk = tmp_path / "example.apk"
+    apk.touch()
+    targets = []
+    if has_source:
+        targets.append(Target(id="", kind="source", path=str(source), label=source.name))
+    if has_apk:
+        targets.append(Target(id="", kind="apk", path=str(apk), label=apk.name))
+    project = win.project_store.create("Example", targets)
+
+    win.open_project(project.id)
+
+    assert win.shell.category_buttons["Explorer"].isChecked()
+    assert win.shell.editor.currentWidget() is win.tabs
+    assert win.tabs.currentWidget() is win.project_overview
+    assert win.shell.documents.count() == 1
+    assert str(int(has_source)) + " source folder" in win.project_overview.target_count.text()
+    assert str(int(has_apk)) + " APK package" in win.project_overview.target_count.text()
+    tree = win.workspace_sidebar.tree
+    root = tree.topLevelItem(0)
+    assert root.text(0) == "Example"
+    assert [root.child(i).text(0) for i in range(root.childCount())] == [
+        "Source Code", "APK Packages",
+    ]
+    source_row = root.child(0).child(0)
+    apk_row = root.child(1).child(0)
+    assert source_row.text(0) == ("source" if has_source else "+ Add Source Folder…")
+    assert apk_row.text(0) == ("example.apk" if has_apk else "+ Add APK…")
+    if has_source:
+        source_row.setExpanded(True)
+        assert source_row.child(0).text(0) == "example.txt"
+    if has_apk:
+        tree.itemClicked.emit(apk_row, 0)
+        assert win.tabs.currentWidget() is win.project_overview
+    win.shell.category_buttons["Source Scan"].click()
+    assert win.tabs.currentWidget() is win.project_view
+    win.shell.category_buttons["APK Analysis"].click()
+    assert win.tabs.currentWidget() is win.sast_view
+    win.hide()
+
+
+def test_explorer_adds_target_and_opens_it_from_context_menu(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QFileDialog, QMenu
+
+    win = _make_window(load_config(workspace=tmp_path))
+    project = win.project_store.create("Example", [])
+    win.open_project(project.id)
+    win.show()
+    apk = tmp_path / "example.apk"
+    apk.touch()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(apk), ""))
+    tree = win.workspace_sidebar.tree
+    tree.itemClicked.emit(tree.topLevelItem(0).child(1).child(0), 0)
+
+    assert win.project_store.get(project.id).targets[0].path == str(apk)
+    assert win.tabs.currentWidget() is win.project_overview
+    assert "1 APK package" in win.project_overview.target_count.text()
+
+    def choose_analysis(menu, _position):
+        assert [action.text() for action in menu.actions()] == ["Open APK Analysis"]
+        menu.actions()[0].trigger()
+
+    monkeypatch.setattr(QMenu, "exec", choose_analysis)
+    apk_row = tree.topLevelItem(0).child(1).child(0)
+    tree.customContextMenuRequested.emit(tree.visualItemRect(apk_row).center())
+    assert win.shell.editor.currentWidget() is win.tabs
+    assert win.tabs.currentWidget() is win.sast_view
+    assert win.sast_view.path.text() == str(apk)
+    win.hide()
+
+
+@pytest.mark.parametrize("color_mode", ["dark", "light"])
+def test_project_overview_reopens_and_links_stored_results(qapp, tmp_path, monkeypatch, color_mode):
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QBoxLayout, QMenu, QTabBar
+
+    from mobiqube.gui.theme import DARK, LIGHT, _stylesheet
+    from mobiqube.projects import Target
+
+    win = _make_window(load_config(workspace=tmp_path))
+    source = tmp_path / "source"
+    source.mkdir()
+    apk = tmp_path / "app.apk"
+    apk.touch()
+    project = win.project_store.create("Sample", [
+        Target(id="", kind="source", path=str(source), label=source.name),
+        Target(id="", kind="apk", path=str(apk), label=apk.name),
+    ])
+    source_scan = win.project_store.add_scan(
+        project.id, target_id=project.targets[0].id, engine="project", action="scan",
+        raw={"findings": []},
+    )
+    win.project_store.add_scan(
+        project.id, target_id=project.targets[1].id, engine="sast", action="scan",
+        raw={"file_name": apk.name, "appsec": {}},
+    )
+    reports = []
+    monkeypatch.setattr(win, "show_saved_report", reports.append)
+    win.open_project(project.id)
+    win.setStyleSheet(_stylesheet(DARK if color_mode == "dark" else LIGHT))
+    win.resize(1600, 850)
+    win.show()
+    overview = win.project_overview
+    qapp.processEvents()
+    assert overview.columns.direction() == QBoxLayout.Direction.LeftToRight
+    canvas, content = overview.widget(), overview.name.parentWidget()
+    assert content.width() == 1000
+    assert abs(canvas.width() - content.width() - 2 * content.x()) <= 1
+    assert overview.columns.spacing() == 32
+    shortcuts = overview.findChildren(QPushButton, "projectQuickAction")
+    heights = [row.height() for row in shortcuts]
+    assert all(52 <= height <= 56 for height in heights), heights
+    assert all(6 <= below.y() - above.geometry().bottom() - 1 <= 8
+               for above, below in zip(shortcuts, shortcuts[1:], strict=False))
+    win.resize(860, 850)
+    qapp.processEvents()
+    assert overview.columns.direction() == QBoxLayout.Direction.TopToBottom
+    assert overview.columns.spacing() == 24
+    assert overview.horizontalScrollBar().maximum() == 0
+    buttons = {button.accessibleName(): button for button in overview.findChildren(QPushButton)}
+    for row in [*shortcuts, *overview.findChildren(QPushButton, "projectResourceRow")]:
+        for label in row.findChildren(QLabel):
+            if label.text():
+                assert row.rect().contains(label.geometry())
+                assert label.height() >= label.heightForWidth(label.width())
+    saved = buttons["Source Scan saved results"]
+    assert "1 saved report" in [label.text() for label in saved.findChildren(QLabel)]
+    assert any("UTC" in label.text() for label in saved.findChildren(QLabel))
+    saved.click()
+    assert win.tabs.currentWidget() is win.project_view
+    win.shell.close_page(win.project_view)
+    monkeypatch.setattr(QMenu, "exec", lambda menu, _point: menu.actions()[0].trigger())
+    saved.customContextMenuRequested.emit(QPoint())
+    assert Path(reports[0]) == win.project_store.project_dir(project.id) / source_scan.report_file
+    buttons["APK Analysis"].setFocus()
+    QTest.keyClick(buttons["APK Analysis"], Qt.Key.Key_Space)
+    assert win.sast_view.showing_applications
+    win.shell.select_category("Explorer")
+    tree = win.workspace_sidebar.tree
+    tree.itemDoubleClicked.emit(tree.topLevelItem(0), 0)
+    tree.itemDoubleClicked.emit(tree.topLevelItem(0), 0)
+    assert win.tabs.currentWidget() is overview
+    assert win.shell.documents.count() == 2
+
+    assert win.workspace_sidebar.explorer_header.isVisible()
+    explorer_actions = win.workspace_sidebar.explorer_header.findChildren(QToolButton)
+    add_actions = [action.text() for action in explorer_actions[0].menu().actions()]
+    assert add_actions == ["Add Source Folder", "Add APK"]
+    buttons[f"Open {apk.name}"].click()
+    _drain(qapp, win)
+    assert win.sast_view.loaded_report["file_name"] == apk.name
+    loaded = win.sast_view.loaded_report
+    win.shell.close_page(overview)
+    close = win.shell.documents.tabButton(0, QTabBar.ButtonPosition.RightSide)
+    assert close.accessibleName() == "Close APK Analysis"
+    close.click()
+    assert win.tabs.currentWidget() is overview
+    assert win.shell.documents.count() == 1
+    assert win.sast_view.loaded_report is loaded
+    assert len(win.project_store.get(project.id).scans) == 2
+    win.hide()
+
+
+def test_workspace_tab_menu_closes_reorders_pins_and_reopens(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QMenu
+
+    win = _make_window(load_config(workspace=tmp_path))
+    project = win.project_store.create("Tab menu")
+    win.open_project(project.id)
+    win.show()
+    shell = win.shell
+    tabs = shell.documents
+    for page in (win.project_view, win.findings_view, win.sast_view):
+        shell.open_page(page)
+    qapp.processEvents()
+    assert tabs.isMovable()
+    assert win.menuBar().contextMenuPolicy() == Qt.ContextMenuPolicy.PreventContextMenu
+
+    def tab_titles():
+        return [tabs.tabText(index) for index in range(tabs.count())]
+
+    def choose(title, action=None, disabled=()):
+        captured = []
+
+        def exec_menu(menu, _position):
+            actions = {entry.text().split("\t")[0]: entry for entry in menu.actions()}
+            captured.append(list(actions))
+            assert all(not actions[label].isEnabled() for label in disabled)
+            if action:
+                assert actions[action].isEnabled()
+                actions[action].trigger()
+
+        monkeypatch.setattr(QMenu, "exec", exec_menu)
+        tabs.customContextMenuRequested.emit(tabs.tabRect(tab_titles().index(title)).center())
+        assert len(captured) == 1
+        return captured[0]
+
+    actions = choose("Findings Registry", "Pin Tab", disabled=("Reopen Closed Tab",))
+    assert actions == [
+        "Close", "Close Others", "Close Tabs to the Right", "Close Tabs to the Left", "Close All",
+        "", "Pin Tab", "Reopen Closed Tab",
+    ]
+    assert win.tabs.currentWidget() is win.sast_view
+    assert tabs.tabToolTip(2) == "Findings Registry (pinned)"
+
+    tabs.moveTab(3, 1)
+    assert tab_titles() == ["Project Overview", "APK Analysis", "Source Scan", "Findings Registry"]
+    assert win.tabs.currentWidget() is win.sast_view
+    choose("Source Scan", "Close Tabs to the Left", disabled=("Close Tabs to the Right",))
+    assert tab_titles() == ["Source Scan", "Findings Registry"]
+    assert win.tabs.currentWidget() is win.project_view
+    assert shell.category_buttons["Source Scan"].isChecked()
+    choose("Source Scan", "Reopen Closed Tab")
+    assert tab_titles() == ["Source Scan", "APK Analysis", "Findings Registry"]
+    assert win.tabs.currentWidget() is win.sast_view
+    assert win.workspace_sidebar.category == "APK Analysis"
+
+    choose("Source Scan", "Close Tabs to the Right")
+    assert tab_titles() == ["Source Scan", "Findings Registry"]
+    choose("Findings Registry", "Close Others")
+    assert tab_titles() == ["Findings Registry"]
+    assert win.workspace_sidebar.category == "Findings"
+    choose("Findings Registry", "Close", disabled=("Close All", "Close Others"))
+    assert tab_titles() == ["Project Overview"]
+    assert win.workspace_sidebar.category == "Explorer"
+    choose("Project Overview", "Reopen Closed Tab")
+    assert win.tabs.currentWidget() is win.findings_view
+    assert tabs.tabToolTip(tabs.currentIndex()) == "Findings Registry (pinned)"
+    choose("Findings Registry", "Unpin Tab")
+    assert tabs.tabToolTip(tabs.currentIndex()) == "Findings Registry"
+    choose("Findings Registry", "Close All")
+    assert tab_titles() == ["Project Overview"]
+    choose("Project Overview", "Reopen Closed Tab")
+    shell.open_page(win.findings_view)
+    assert tab_titles().count("Findings Registry") == 1
+    win.hide()
+
+
+def test_workspace_tabs_restore_navigation_and_selected_apk_scan(qapp, tmp_path):
+    from mobiqube.projects import Target
+
+    win = _make_window(load_config(workspace=tmp_path))
+    apk = tmp_path / "sample.apk"
+    apk.touch()
+    project = win.project_store.create("Navigation", [Target(id="", kind="apk", path=str(apk))])
+    scans = [
+        win.project_store.add_scan(
+            project.id, target_id=project.targets[0].id, engine="sast", action="scan",
+            raw={"file_name": apk.name, "package_name": f"sample.{revision}", "appsec": {}},
+        )
+        for revision in ("older", "newer")
+    ]
+    win.open_project(project.id)
+    win.show()
+    shell, sidebar, view = win.shell, win.workspace_sidebar, win.sast_view
+    scans_started = []
+    view.scan_btn.clicked.connect(lambda: scans_started.append(True))
+
+    def assert_navigation(page, category):
+        assert win.tabs.currentWidget() is page
+        assert shell.documents.tabData(shell.documents.currentIndex()) == win.tabs.indexOf(page)
+        assert shell.category_buttons[category].isChecked()
+        assert sidebar.category == category
+        assert sidebar.explorer_header.isVisible() == (category == "Explorer")
+        assert sidebar.apk_sidebar_header.isVisible() == (category == "APK Analysis")
+
+    assert_navigation(win.project_overview, "Explorer")
+    assert sidebar.tree.topLevelItem(0).text(0) == project.name
+    shell.category_buttons["APK Analysis"].click()
+    assert_navigation(view, "APK Analysis")
+    assert sidebar.tree.currentItem().text(0) == "Applications"
+
+    sidebar.open_apk_package(str(apk))
+    _drain(qapp, win)
+    view.history.activated.emit(view.history.findData(scans[0].report_file))
+    _drain(qapp, win)
+    assert view.loaded_report["package_name"] == "sample.older"
+    loaded = view.loaded_report
+    view.select_report_section("Raw JSON")
+
+    shell.documents.setCurrentIndex(0)
+    assert_navigation(win.project_overview, "Explorer")
+    shell.documents.setCurrentIndex(1)
+    assert_navigation(view, "APK Analysis")
+    assert sidebar.tree.currentItem().text(0) == "Raw JSON"
+    assert sidebar.tree.topLevelItem(1).isExpanded()
+    assert view.path.text() == str(apk)
+    assert view.history.currentData() == scans[0].report_file
+    assert view.loaded_report is loaded
+
+    shell.category_buttons["Explorer"].click()
+    assert_navigation(win.project_overview, "Explorer")
+    shell.close_current()
+    assert_navigation(view, "APK Analysis")
+    assert sidebar.tree.currentItem().text(0) == "Raw JSON"
+    assert view.loaded_report is loaded
+    shell.close_current()
+    assert_navigation(win.project_overview, "Explorer")
+
+    shell.category_buttons["APK Analysis"].click()
+    assert_navigation(view, "APK Analysis")
+    assert view.history.currentData() == scans[0].report_file
+    assert view.loaded_report is loaded
+    assert len(win.project_store.get(project.id).scans) == 2
+    assert not scans_started
+    win.hide()
+
+
+def test_apk_result_stays_with_submitted_project(qapp, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from mobiqube.projects import Target
+
+    win = _make_window(load_config(workspace=tmp_path))
+    alpha_apk = tmp_path / "alpha.apk"
+    beta_apk = tmp_path / "beta.apk"
+    for path in (alpha_apk, beta_apk):
+        path.touch()
+    alpha = win.project_store.create("Alpha", [Target(id="", kind="apk", path=str(alpha_apk))])
+    beta = win.project_store.create("Beta", [Target(id="", kind="apk", path=str(beta_apk))])
+    report = {
+        "hash": "alpha-hash",
+        "file_name": "alpha.apk",
+        "appsec": {"high": [{"title": "Alpha finding"}]},
+    }
+    calls = []
+
+    def scan(path, *, re_scan):
+        calls.append((path, re_scan))
+        return {"hash": "alpha-hash"}
+
+    queued = []
+    engine = SimpleNamespace(scan=scan, report=lambda _hash: report)
+    monkeypatch.setattr(win, "engine", lambda _name: engine)
+    monkeypatch.setattr(win, "submit", lambda work, **options: queued.append((work, options)))
+    win.open_project(alpha.id)
+    win.workspace_sidebar.open_apk_package(str(alpha_apk))
+    win.sast_view.run_analysis()
+    work, options = queued.pop()
+    win.open_project(beta.id)
+    options["on_result"](work())
+    assert calls == [(str(alpha_apk), False)]
+    assert not win.project_store.get(beta.id).scans
+    assert win.sast_view.loaded_report is None
+    assert win.project_store.get(alpha.id).scans[0].target_id == alpha.targets[0].id
+    assert win.project_store.list_findings(alpha.id) == []
+    assert not win.findings_view._findings
+
+    win.open_project(alpha.id)
+    assert next(iter(win.findings_view._findings.values())).title == "Alpha finding"
+    win.workspace_sidebar.open_apk_package(str(alpha_apk))
+    assert win.sast_view.history.count() == 1
+    win.sast_view.run_analysis()
+    work, options = queued.pop()
+    options["on_result"](work())
+    assert calls[-1] == (str(alpha_apk), True)
+    assert len(win.project_store.get(alpha.id).scans) == 2
+    assert win.sast_view.loaded_report is report
+
+
+def test_apk_sidebar_expands_one_package_and_loads_its_own_history(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QFileDialog
+
+    from mobiqube.projects import Target
+
+    win = _make_window(load_config(workspace=tmp_path))
+    packages = [tmp_path / name for name in ("AndroGoat.apk", "MSTG.apk")]
+    for path in packages:
+        path.touch()
+    project = win.project_store.create(
+        "APK navigation", [Target(id="", kind="apk", path=str(path)) for path in packages],
+    )
+    first_scan = win.project_store.add_scan(
+        project.id, target_id=project.targets[0].id, engine="sast", action="scan",
+        raw={"file_name": packages[0].name, "package_name": "sample.first",
+             "appsec": {}, "permissions": {}, "strings": []},
+    )
+    win.open_project(project.id)
+    win.show()
+    win.shell.category_buttons["APK Analysis"].click()
+    sidebar = win.workspace_sidebar
+    tree = sidebar.tree
+    _drain(qapp, win)
+    view = win.sast_view
+    assert view.showing_applications
+    assert not view.path.text()
+    assert not view.history.isVisible() and not view.overview_controls.isVisible()
+    assert view.applications_count.text() == "Applications (2)"
+    assert tree.topLevelItemCount() == 3
+    assert tree.currentItem().text(0) == "Applications"
+    assert not tree.topLevelItem(1).isExpanded()
+    assert not tree.topLevelItem(2).isExpanded()
+    assert any("sample.first" in label.text() for label in view.applications.findChildren(QLabel))
+
+    open_first = next(
+        button for button in view.applications.findChildren(QPushButton)
+        if button.accessibleName() == "Open AndroGoat.apk"
+    )
+    open_first.click()
+    _drain(qapp, win)
+    first = tree.topLevelItem(1)
+    assert not view.showing_applications
+    assert first.isExpanded()
+    assert tree.currentItem().text(0) == "Overview"
+    assert first.child(1).text(0) == "Findings"
+    config, code = first.child(2), first.child(3)
+    assert not config.isExpanded() and not code.isExpanded()
+    config.setExpanded(True)
+    tree.itemClicked.emit(config.child(0), 0)
+    assert win.sast_view.tabs.tabText(win.sast_view.tabs.currentIndex()) == "Permissions"
+    assert tree.currentItem().text(0) == "Permissions"
+    assert not code.isExpanded()
+    assert win.sast_view.history.itemData(0) == first_scan.report_file
+
+    tree.topLevelItem(2).setExpanded(True)
+    qapp.processEvents()
+    assert not tree.topLevelItem(1).isExpanded()
+    assert tree.topLevelItem(2).isExpanded()
+    assert tree.currentItem().text(0) == "Overview"
+    assert win.sast_view.path.text() == str(packages[1])
+    assert win.sast_view.loaded_report is None
+    assert win.sast_view.history.count() == 0
+    assert win.sast_view.scan_btn.isEnabled()
+    assert len(win.project_store.get(project.id).scans) == 1
+
+    tree.itemClicked.emit(tree.topLevelItem(0), 0)
+    assert view.showing_applications
+    assert tree.currentItem().text(0) == "Applications"
+    assert not win.export_report_action.isEnabled()
+
+    third = tmp_path / "Third.apk"
+    third.touch()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(third), ""))
+    add_apk = sidebar.findChild(QToolButton, "apkSidebarAdd")
+    add_apk.click()
+    assert [tree.topLevelItem(i).text(0) for i in range(4)] == [
+        "Applications", "AndroGoat.apk", "MSTG.apk", "Third.apk",
+    ]
+    assert view.applications_count.text() == "Applications (3)"
+    assert view.showing_applications
+    win.hide()
+
+
+def test_apk_overview_updates_metadata_and_hashes_with_scan_history(qapp, tmp_path):
+    from mobiqube.projects import Target
+
+    win = _make_window(load_config(workspace=tmp_path))
+    package, unscanned = (tmp_path / name for name in ("Example.apk", "Unscanned.apk"))
+    for path in (package, unscanned):
+        path.write_bytes(b"sample")
+    project = win.project_store.create(
+        "Overview", [Target(id="", kind="apk", path=str(path)) for path in (package, unscanned)],
+    )
+    for version, score in ((1, 42), (2, 85)):
+        win.project_store.add_scan(
+            project.id, target_id=project.targets[0].id, engine="sast", action="scan",
+            raw={
+                "app_name": f"Version {version}", "package_name": "org.example.app",
+                "file_name": package.name, "version_name": str(version), "version_code": version,
+                "min_sdk": 18 + version, "sha256": str(version) * 64,
+                "appsec": {
+                    "security_score": score, "high": [{}] * version, "warning": [], "info": [],
+                },
+            },
+        )
+    win.open_project(project.id)
+    win.show()
+    win.workspace_sidebar.open_apk_package(str(package))
+    _drain(qapp, win)
+    view = win.sast_view
+    assert view.breadcrumb.text() == "Applications / Example.apk / Overview"
+    assert view.history.currentIndex() == 0
+    assert view.history.currentText().endswith("UTC")
+    assert view.overview_name.text() == "Version 2"
+    assert view.security_values["Security score"].text() == "85/100"
+    assert view.score_indicator.value() == 850
+    assert view.overview_history.indexOf(view.history_row) >= 0
+    assert view.hash_panel.isHidden()
+
+    view.select_report_section("Findings")
+    view.history.activated.emit(1)
+    _drain(qapp, win)
+    assert view.history.currentIndex() == 1
+    assert view.tabs.tabText(view.tabs.currentIndex()) == "Findings"
+    assert view.report_heading.indexOf(view.history_row) >= 0
+    assert view.breadcrumb.text() == "Applications / Example.apk / Findings"
+    assert view.overview_name.text() == "Version 1"
+    assert view.security_values["Security score"].text() == "42/100"
+    assert view.security_values["High"].text() == "1"
+    assert view.information_rows["Minimum SDK"][1].text() == "19"
+    assert view.information_rows["Maximum SDK"][0].isHidden()
+    view.integrity.click()
+    assert not view.hash_panel.isHidden()
+    view.hash_rows["sha256"][2].click()
+    assert qapp.clipboard().text() == "1" * 64
+
+    win.workspace_sidebar.open_apk_package(str(unscanned))
+    assert view.overview_name.text() == unscanned.name
+    assert view.information_rows["File size"][1].text() == "6 B"
+    assert view.history_row.isHidden()
+    assert view.security_summary.isHidden() and view.hash_panel.isHidden()
+    assert view.scan_btn.text() == "Analyze"
+    win.hide()
+
+
+def test_apk_report_filters_preserve_evidence_and_mask_candidates(qapp, tmp_path):
+    win = _make_window(load_config(workspace=tmp_path))
+    view = win.sast_view
+    long_string = "start " + "x" * 260 + " trailing value"
+    view._populate({
+        "file_name": "Example.apk",
+        "appsec": {
+            "high": [{"title": "Manifest issue", "section": "manifest", "description": "Evidence"}],
+            "secure": [{"title": "Certificate check", "section": "certificate"}],
+        },
+        "strings": {"strings_apk_res": ["short"] * 1500 + [long_string]},
+        "firebase_urls": [
+            {
+                "title": "Firebase analyzer entry",
+                "description": "Sample details",
+                "severity": "high",
+            },
+        ],
+        "sbom": {"sbom_versioned": ["androidx.example:example@1.0.0"], "sbom_packages": []},
+        "secrets": ["synthetic candidate"],
+        "files": ["AndroidManifest.xml"],
+    })
+    view.select_report_section("Findings")
+    filters = view.section_filters[view.t_findings]
+    assert filters.count.text() == "2 results"
+    filters.fields[0].setCurrentIndex(filters.fields[0].findData("high"))
+    filters.fields[1].setCurrentIndex(filters.fields[1].findData("manifest"))
+    assert filters.count.text() == "1 of 2 results"
+    filters.search.setText("unmatched term")
+    filters.search.returnPressed.emit()
+    assert filters.count.text() == "0 of 2 results"
+
+    view.select_report_section("Strings")
+    filters = view.section_filters[view.t_strings]
+    filters.search.setText("trailing value")
+    filters.search.returnPressed.emit()
+    view.t_strings.selectRow(0)
+    assert long_string in view.details.toPlainText()
+    assert view.t_urls.records[0].cells == ["Firebase", "Firebase analyzer entry", None]
+    assert view.t_urls.records[0].evidence["severity"] == "high"
+    assert view.t_sbom.records[0].cells == ["androidx.example:example", "1.0.0"]
+
+    view.select_report_section("Secrets")
+    view.t_secrets.selectRow(0)
+    assert "synthetic candidate" not in view.details.toPlainText()
+    assert not view.inspector.copy.isEnabled()
+    view.inspector.reveal.click()
+    view.inspector.copy.click()
+    assert qapp.clipboard().text() == "synthetic candidate"
+    view.select_report_section("Raw JSON")
+    assert view.json_view.tree.topLevelItem(0).text(0) == "Report"
+    assert '"sbom_versioned"' in view.raw_view.toPlainText()
+
+
+def test_apk_file_preview_rejects_late_selection_result(qapp, tmp_path, monkeypatch):
+    win = _make_window(load_config(workspace=tmp_path))
+    view = win.sast_view
+    view._populate(
+        {"file_name": "Example.apk", "files": ["res/a.xml", "res/b.xml"]}, scan_hash="example",
+    )
+    queued = []
+    monkeypatch.setattr(win, "submit", lambda _work, **options: queued.append(options))
+    view.select_report_section("Files")
+    directory = view.file_tree.topLevelItem(0)
+    assert directory.childCount() == 0
+    directory.setExpanded(True)
+    view.file_tree.setCurrentItem(directory.child(0))
+    view.file_tree.setCurrentItem(directory.child(1))
+    assert len(queued) == 2
+    queued[1]["on_result"]({"path": "res/b.xml", "content": "<second/>", "size": 9})
+    queued[0]["on_result"]({"path": "res/a.xml", "content": "<first/>", "size": 8})
+    assert "<second/>" in view.viewer.toPlainText()
+    assert "<first/>" not in view.viewer.toPlainText()
+    assert view.viewer.toPlainText() == "<second/>"
+    assert "res/b.xml" in view.file_context.text()
+
+
+def test_apk_raw_json_tracks_tree_location_folds_and_search(qapp):
+    from PyQt6.QtGui import QColor, QPalette
+
+    from mobiqube.gui.apk_widgets import JsonArtifact
+
+    widget = JsonArtifact()
+    payload = {"appsec": {"count": 44, "ok": True, "unset": None},
+               "name": "appsec", "unicode": "x\u00a0y\u2028z\u2029!"}
+    widget.show_report(payload)
+    editor = widget.editor
+    root = widget.tree.topLevelItem(0)
+    widget.tree.setCurrentItem(root.child(0))
+    assert widget.selected_path == ("appsec",)
+    assert editor.textCursor().blockNumber() == 1
+    assert [cursor.selectedText() for cursor in editor.bracket_matches] == ["{", "}"]
+    assert json.loads(editor.toPlainText()) == payload
+    widget.toggle_fold()
+    assert not editor.document().findBlockByNumber(2).isVisible()
+    widget.search.setText("count")
+    widget.find_controls.find()
+    widget.find_controls.move(1)
+    assert widget.find_controls.count.text() == "1 of 1"
+    assert editor.document().findBlockByNumber(2).isVisible()
+    for label, value in [("Copy JSON Path", '$["appsec"]'), ("Copy Value", payload["appsec"])]:
+        button = next(
+            button for button in widget.findChildren(QPushButton) if button.text() == label
+        )
+        button.click()
+        copied = qapp.clipboard().text()
+        assert (copied if label.endswith("Path") else json.loads(copied)) == value
+    widget.key_filter.setText("count")
+    widget.key_filter.returnPressed.emit()
+    assert widget.tree.topLevelItem(0).childCount() == 1
+    for background, expected in (("#202124", "#8cb9ec"), ("#ffffff", "#245690")):
+        palette = QPalette(editor.palette())
+        palette.setColor(QPalette.ColorRole.Base, QColor(background))
+        editor.setPalette(palette)
+        editor.highlighter.rehighlight()
+        runs = editor.document().findBlockByNumber(1).layout().formats()
+        assert runs[0].format.foreground().color().name() == expected
+    widget.show_report({"other": 1})
+    assert widget.selected_path == () and "appsec" not in editor.toPlainText()
+
+
+def test_apk_file_viewer_routes_binary_and_raster_previews(qapp, tmp_path):
+    from PyQt6.QtGui import QColor, QImage
+
+    win = _make_window(load_config(workspace=tmp_path))
+    view = win.sast_view
+    view._show_file({
+        "path": "classes.dex", "size": 2048, "binary": True,
+        "offset": 16, "data": b"ABC", "truncated": True,
+    })
+    assert view.file_viewers.currentWidget() is view.hex_viewer
+    model = view.hex_viewer.model()
+    assert [model.index(0, col).data() for col in (0, 1, 17)] == ["00000010", "41", "ABC"]
+    assert "0x10" in view.file_preview_notice.text()
+    assert not view.go_offset.isHidden()
+    view.copy_file.click()
+    assert qapp.clipboard().text() == "41 42 43"
+
+    image_path = tmp_path / "preview.png"
+    image = QImage(8, 4, QImage.Format.Format_ARGB32)
+    image.fill(QColor("#825cd4"))
+    assert image.save(str(image_path))
+    view._clear_file_preview()
+    view._show_file({
+        "path": "preview.png", "size": image_path.stat().st_size, "image": image_path.read_bytes(),
+    })
+    assert view.file_viewers.currentWidget() is view.image_viewer
+    assert "8 × 4 px" in view.file_context.text()
+    view.image_zoom.setCurrentIndex(view.image_zoom.findData(200))
+    assert view.image_label.pixmap().width() == 16
+
+
+def test_apk_raw_json_save_confirms_before_writing(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QFileDialog, QMessageBox
+
+    from mobiqube.gui.apk_widgets import JsonArtifact
+
+    widget = JsonArtifact()
+    original = {"app": {"name": "Fixture", "nullable": None}}
+    widget.show_report(original)
+    destination = tmp_path / "report.json"
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Cancel)
+    widget.save_report()
+    assert not destination.exists()
+
+    def choose_destination(*args):
+        widget.show_report({"newly selected": True})
+        return str(destination), "JSON (*.json)"
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Save)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", choose_destination)
+    widget.save_report()
+    assert json.loads(destination.read_text(encoding="utf-8")) == original
+
+
+def test_apk_finding_details_does_not_infer_evidence(qapp, tmp_path):
+    win = _make_window(load_config(workspace=tmp_path))
+    view = win.sast_view
+    description = "Review these permissions.\n\nandroid.permission.INTERNET\nAndroidManifest.xml"
+    finding = {"title": "Review permissions", "section": "permissions", "description": description}
+    view._populate({
+        "file_name": "Example.apk", "appsec": {"hotspot": [finding]},
+        "permissions": {"android.permission.INTERNET": {"status": "normal"}},
+        "files": ["AndroidManifest.xml"],
+    })
+    view.select_report_section("Findings")
+    view.t_findings.selectRow(0)
+    assert view.inspector.finding_title.text() == finding["title"]
+    assert view.inspector.finding_description.text() == description
+    assert view.inspector.locations.isHidden()
+    assert view.inspector.raw_value.isHidden()
+    assert view.inspector.related.text() == "View permissions"
+    close = view.inspector.findChild(QToolButton, "apkInspectorClose")
+    assert close.width() == close.height()
+    close.click()
+    assert view.inspector.isHidden()
+    view.t_findings.clicked.emit(view.t_findings.model().index(0, 0))
+    assert not view.inspector.isHidden()
+    view.inspector.raw_toggle.click()
+    assert not view.inspector.raw_value.isHidden()
+    view.inspector.copy_raw.click()
+    assert json.loads(qapp.clipboard().text()) == finding
+    view.inspector.related.click()
+    assert view.tabs.tabText(view.tabs.currentIndex()) == "Permissions"

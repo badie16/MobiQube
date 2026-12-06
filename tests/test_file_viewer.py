@@ -32,3 +32,28 @@ def test_binary_manifest_decodes_to_readable_xml():
 
 def test_decode_axml_rejects_garbage():
     assert _decode_axml(_AXML_MAGIC + b"\x00" * 8) is None
+
+
+def test_scoped_artifact_reads_and_byte_export(tmp_path):
+    from mobiqube.gui.artifact_io import HEX_LIMIT, artifact_path, preview, save_original
+
+    scan_hash = "a" * 32
+    base = tmp_path / "mobsf_home" / "uploads" / scan_hash
+    base.mkdir(parents=True)
+    data = b"dex\n" + bytes(range(256)) * 400
+    (base / "classes.dex").write_bytes(data)
+    result = preview(tmp_path, scan_hash, "classes.dex")
+    assert result["data"] == data[:HEX_LIMIT] and result["truncated"]
+    result = preview(tmp_path, scan_hash, "classes.dex", offset=len(data) - 6)
+    assert result["data"] == data[-6:]
+    destination = tmp_path / "saved.dex"
+    assert save_original(tmp_path, scan_hash, "classes.dex", destination) == destination
+    assert destination.read_bytes() == data
+    with pytest.raises(ValueError):
+        preview(tmp_path, scan_hash, "classes.dex", offset=len(data))
+    with pytest.raises(ValueError):
+        artifact_path(tmp_path, scan_hash, "../outside")
+    with pytest.raises(ValueError):
+        artifact_path(tmp_path, "../wrong-scan", "classes.dex")
+    with pytest.raises(ValueError):
+        save_original(tmp_path, scan_hash, "classes.dex", base / "copy.dex")

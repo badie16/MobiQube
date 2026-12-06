@@ -60,6 +60,7 @@ DARK = {
 
 # Severity colours chosen to read on both light and dark backgrounds.
 SEVERITY_COLORS = {
+    "critical": "#e05561",
     "high": "#e05561",
     "warning": "#d19a00",
     "secure": "#3fb950",
@@ -174,7 +175,6 @@ QListWidget#apkSections::item:selected {{
     color: {c["selection_text"]}; background: {c["selection"]};
 }}
 QFrame#workspaceRail, QTabBar#workspaceDocuments {{ background: {c["sidebar"]}; }}
-QWidget#sessionToolBar {{ background: {c["sidebar"]}; border-top: 1px solid {c["border"]}; }}
 QFrame#workspaceRail {{ border: 1px solid {c["border"]}; }}
 QToolButton#railButton {{
     background: transparent; border: 1px solid transparent; border-radius: 5px;
@@ -188,6 +188,139 @@ QTreeWidget#contextNavigation, QTreeView#contextFiles {{
     background: {c["sidebar"]}; border: 0; outline: 0;
 }}
 QTreeWidget#contextNavigation::item, QTreeView#contextFiles::item {{ min-height: 21px; }}
+QToolButton#apkSidebarAdd {{
+    background: transparent; border: 1px solid transparent; padding: 3px 5px;
+}}
+QToolButton#apkSidebarAdd:hover {{ background: {c["button"]}; }}
+QToolButton#apkSidebarAdd:focus {{ border-color: {c["accent"]}; }}
+QLabel#apkApplicationsTitle {{ font-size: 22px; font-weight: 600; }}
+QLabel#projectOverviewIcon {{ background: {c["sidebar"]}; border-radius: 7px; }}
+QLabel#projectOverviewTitle {{ font-size: 24px; font-weight: 600; }}
+QLabel#projectOverviewHeading {{ font-size: 15px; font-weight: 600; }}
+QLabel#projectOverviewSecondary {{ font-size: 13px; color: {home_muted}; }}
+QLabel#projectQuickTitle {{ color: {c["text"]}; font-weight: 600; }}
+QPushButton#projectQuickAction, QPushButton#projectSecondaryAction {{
+    background: {c["base"]}; border: 1px solid {c["grid"]}; border-radius: 5px;
+}}
+QPushButton#projectResourceRow {{
+    background: transparent; border: 1px solid transparent; border-bottom-color: {c["grid"]};
+}}
+QPushButton#projectQuickAction {{ padding: 0; min-height: 52px; }}
+QPushButton#projectResourceRow {{ padding: 0; min-height: 0; }}
+QPushButton#projectSecondaryAction {{ padding: 4px 9px; }}
+QToolButton#explorerHeaderAction, QToolButton#workspaceTabClose {{
+    background: transparent; border: 1px solid transparent; border-radius: 4px;
+    padding: 2px;
+}}
+QToolButton#explorerHeaderAction::menu-indicator {{ image: none; width: 0; }}
+QPushButton#projectQuickAction:hover, QPushButton#projectResourceRow:hover,
+QPushButton#projectSecondaryAction:hover, QToolButton#explorerHeaderAction:hover,
+QToolButton#workspaceTabClose:hover {{ background: {c["button"]}; }}
+QPushButton#projectQuickAction:pressed, QPushButton#projectResourceRow:pressed,
+QPushButton#projectSecondaryAction:pressed, QToolButton#explorerHeaderAction:pressed,
+QToolButton#workspaceTabClose:pressed {{ background: {c["selection"]}; }}
+QPushButton#projectQuickAction:focus, QPushButton#projectResourceRow:focus,
+QPushButton#projectSecondaryAction:focus, QToolButton#explorerHeaderAction:focus,
+QToolButton#workspaceTabClose:focus {{ border-color: {c["accent"]}; }}
+QLabel#apkApplicationsCount {{ font-weight: 600; }}
+QPushButton#apkApplicationOpen {{
+    background: {c["alt"]}; border: 1px solid {c["border"]};
+    border-radius: 5px; padding: 4px 12px;
+}}
+QPushButton#apkApplicationOpen:hover {{ background: {c["button"]}; }}
+QPushButton#apkApplicationOpen:focus {{ border-color: {c["accent"]}; }}
+QLabel#apkApplicationMetadata {{ color: {home_muted}; }}
+QLabel#apkOverviewMuted {{ color: {home_muted}; }}
+QWidget#artifactToolbar {{ background: {c["sidebar"]}; }}
+QWidget#artifactToolbar QPushButton, QPushButton#artifactInlineAction {{
+    border: 1px solid transparent; background: transparent; padding: 3px 5px;
+}}
+QWidget#artifactToolbar QPushButton:hover, QWidget#artifactToolbar QPushButton:checked,
+QPushButton#artifactInlineAction:hover {{
+    background: {c["button"]};
+}}
+QWidget#artifactToolbar QPushButton:focus, QPushButton#artifactInlineAction:focus {{
+    border-color: {c["accent"]};
+}}
+QLabel#apkPreviewWarning {{ background: {missing_bg}; color: {missing_fg}; padding: 4px 6px; }}
+QPlainTextEdit#sourceFileEditor {{ border: 0; outline: 0; }}
+QLabel#apkOverviewHeading {{ font-weight: 600; }}
+QLabel#apkOverviewIcon {{ background: {c["sidebar"]}; border-radius: 7px; }}
+QProgressBar#apkScoreIndicator {{ background: {c["button"]}; border: 0; border-radius: 2px; }}
+QProgressBar#apkScoreIndicator::chunk {{ background: {missing_fg}; border-radius: 2px; }}
+QLineEdit#apkHashValue {{ background: {c["sidebar"]}; padding: 4px 7px; }}
+QWidget#apkReportContext {{ border-bottom: 1px solid {c["border"]}; }}
+QWidget#sourceScanMetrics {{
+    border-top: 1px solid {c["grid"]}; border-bottom: 1px solid {c["grid"]};
+}}
+QWidget#sourceScanMetrics QLabel {{ font-size: 22px; font-weight: 600; }}
+QWidget#sourceScanMetrics QLabel#apkFindingMetricLabel {{
+    font-size: 13px; font-weight: 400; color: {home_muted};
+}}
+QLabel#sourcePotentialCount {{ color: {missing_fg}; }}
+QLabel#sourceRulesCount {{ color: {"#90b9e5" if c is DARK else "#315d89"}; }}
+QLabel#sourceSkippedCount {{ color: {home_muted}; }}
+QLabel#registryMetric[severity="critical"], QLabel#registryMetric[severity="high"] {{ color: {error_fg}; }}
+QLabel#registryMetric[severity="warning"], QLabel#registryMetric[severity="hotspot"] {{ color: {missing_fg}; }}
+QLabel#registryMetric[severity="info"] {{ color: {"#90b9e5" if c is DARK else "#315d89"}; }}
+QFrame#findingsSidebarHandle {{ background: {c["window"]}; }}
+QFrame#findingsSidebarHandle:hover {{ background: {c["accent"]}; }}
+QLineEdit#sourceFolderPath {{ background: transparent; border: 0; outline: 0; padding: 0; color: {home_muted}; }}
+QTabWidget#sourceScanTabs::pane {{ border: 0; background: {c["window"]}; }}
+QTabWidget#sourceScanTabs > QTabBar::tab {{ background: {c["window"]}; }}
+QTabWidget#sourceScanTabs > QTabBar::tab:hover {{ background: {c["button"]}; }}
+QTextBrowser#sourceFindingDetails {{ background: {c["sidebar"]}; border: 0; }}
+QLabel#apkSectionTitle {{ font-size: 22px; font-weight: 600; }}
+QLabel#apkContextBreadcrumb, QLabel#apkHistoryLabel, QLabel#apkFilterCount {{
+    color: {home_muted};
+}}
+QWidget#apkFindingMetrics QLabel {{ font-size: 22px; font-weight: 600; }}
+QWidget#apkFindingMetrics QLabel#apkFindingMetricLabel {{
+    font-size: 13px; font-weight: 400; color: {home_muted};
+}}
+QLabel#apkMetricHotspot {{ color: {"#c0a0e5" if c is DARK else "#6c418c"}; }}
+QLabel#apkMetricFindingInfo {{ color: {"#90b9e5" if c is DARK else "#315d89"}; }}
+QLabel#apkFilterCount {{ padding-left: 6px; }}
+QWidget#apkSecuritySummary {{
+    border-top: 1px solid {c["border"]}; border-bottom: 1px solid {c["border"]};
+}}
+QLabel#apkMetricScore, QLabel#apkMetricHigh, QLabel#apkMetricWarning, QLabel#apkMetricInfo, QLabel#apkMetricSecure {{
+    font-size: 22px; font-weight: 600;
+}}
+QLabel#apkMetricScore, QLabel#apkMetricWarning {{ color: {missing_fg}; }}
+QLabel#apkMetricHigh {{ color: {error_fg}; }}
+QLabel#apkMetricInfo {{ color: {home_muted}; }}
+QLabel#apkMetricSecure {{ color: {ready_fg}; }}
+QToolButton#apkIntegrityToggle {{
+    background: transparent; border: 1px solid transparent; padding: 4px; font-weight: 600;
+}}
+QToolButton#apkIntegrityToggle:hover {{ background: {c["button"]}; }}
+QToolButton#apkIntegrityToggle:focus {{ border-color: {c["accent"]}; }}
+QToolButton#apkInspectorClose, QToolButton#apkInspectorCopy {{
+    padding: 0; border: 1px solid transparent; border-radius: 3px; background: transparent;
+}}
+QToolButton#apkInspectorClose:hover, QToolButton#apkInspectorCopy:hover {{ background: {c["button"]}; }}
+QToolButton#apkInspectorClose:focus, QToolButton#apkInspectorCopy:focus {{ border-color: {c["accent"]}; }}
+QWidget#apkInspector {{ background: {c["sidebar"]}; }}
+QFrame#apkFindingDivider {{ background: {c["border"]}; }}
+QLabel#apkFindingTitle {{ font-weight: 650; font-size: 15px; }}
+QLabel#apkFindingDescription {{ color: {home_text}; }}
+QLabel#apkFindingSeverity {{ color: {home_muted}; font-weight: 700; }}
+QLabel#apkFindingSeverity[severity="high"] {{ color: {error_fg}; }}
+QLabel#apkFindingSeverity[severity="warning"] {{ color: {missing_fg}; }}
+QLabel#apkFindingSeverity[severity="secure"] {{ color: {ready_fg}; }}
+QPushButton#apkFindingLink, QToolButton#apkDetailLink {{
+    color: {home_link}; background: transparent; border: 0; outline: 0; padding: 4px 6px;
+}}
+QToolButton#apkDetailLink {{ padding-left: 0; margin-left: 0; }}
+QPushButton#apkFindingLink:hover, QPushButton#apkFindingLink:focus,
+QToolButton#apkDetailLink:hover, QToolButton#apkDetailLink:focus {{
+    text-decoration: underline;
+}}
+QWidget#apkFindingRaw {{ border: 1px solid {c["border"]}; border-radius: 5px; }}
+QWidget#apkFindingRaw QPlainTextEdit {{ border: 0; }}
+QWidget#apkApplicationRow {{ border-bottom: 1px solid {c["border"]}; }}
+QLabel#apkSidebarTitle {{ font-weight: 600; padding: 3px 5px; }}
 QTreeWidget#contextNavigation::item:hover, QTreeView#contextFiles::item:hover {{
     background: {c["alt"]};
 }}
@@ -328,8 +461,8 @@ QSplitter::handle:hover {{ background: {c["accent"]}; }}
 QMenuBar, QToolBar, QStatusBar {{ background: {c["sidebar"]}; }}
 QMenuBar {{ border-bottom: 1px solid {c["border"]}; padding: 2px 5px; }}
 QMenuBar::item {{ padding: 4px 8px; }}
-QMenuBar#workspaceMenuBar {{ spacing: 2px; padding: 2px 4px; }}
-QMenuBar#workspaceMenuBar::item {{ padding: 4px 5px; }}
+QMenuBar#workspaceMenuBar {{ spacing: 0; padding: 2px 5px; }}
+QMenuBar#workspaceMenuBar::item {{ padding: 8px; }}
 QMenuBar::item:selected, QMenu::item:selected {{
     background: {c["selection"]}; color: {c["selection_text"]};
 }}

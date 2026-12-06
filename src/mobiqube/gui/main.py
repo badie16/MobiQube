@@ -26,11 +26,13 @@ from PyQt6.QtWidgets import (
     QDialogButtonBox,
     QDockWidget,
     QFileDialog,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -42,7 +44,8 @@ from PyQt6.QtWidgets import (
 
 from .. import get_version
 from ..config import Config, load_config
-from ..projects import Finding, Project, ProjectStore, Target, finding_fingerprint
+from ..finding_records import complete_report
+from ..projects import Finding, Project, ProjectStore, ScanRecord, Target, finding_fingerprint
 from ..registry import get_engine
 from . import theme
 from .activity import ActivityLog, ActivityView
@@ -54,14 +57,17 @@ from .desktop_shell import DesktopShell, WorkspacePages
 from .emulator_screen import EmulatorScreen
 from .emulator_view import EmulatorView
 from .findings_view import FindingsView
+from .form_scroll import FormScrollArea
 from .help_view import HelpView
 from .home_view import HomeView
 from .hooks_view import HooksView
 from .icon import app_icon, line_icon
+from .project_overview import ProjectOverview
 from .project_view import ProjectView
 from .sast_view import SASTView
 from .session_tools import EngineStatusPane
 from .settings_view import SettingsView
+from .source_file_view import SourceFileView
 from .splash import StartupSplash
 from .tool_window import ToolWindow
 from .window_chrome import WindowButtons, WindowMenuBar
@@ -155,9 +161,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.activity_view, "Activity")
         self.settings_view = SettingsView(self)
         self.tabs.addTab(self.settings_view, "Settings")
-        self.source_file = OutputPane()
+        self.source_file = SourceFileView()
         self.tabs.addTab(self.source_file, "Source File")
-        self.tabs.addTab(HelpView(), "Help")
         session_tools = [
             ("Frida Hooks", "hook", HooksView(self)),
             ("Runtime", "terminal", EngineStatusPane(self, "runtime", "Objection readiness")),
@@ -166,6 +171,17 @@ class MainWindow(QMainWindow):
             ("Network", "globe", self._tab_network()),
             ("Simulator", "flask", EngineStatusPane(self, "sim", "Device simulator")),
         ]
+        self.session_pages: dict[str, QWidget] = {}
+        for title, _, pane in session_tools:
+            page = FormScrollArea()
+            page.setFrameShape(QFrame.Shape.NoFrame)
+            page.setWidget(pane)
+            page.protect_editors(pane)
+            self.session_pages[title] = page
+            self.tabs.addTab(page, title)
+        self.project_overview = ProjectOverview(self)
+        self.tabs.addTab(self.project_overview, "Project Overview")
+        self.tabs.addTab(HelpView(), "Help")
         self._build_workspace(session_tools)
 
         # Dockable live emulator screen: side-by-side with the tabs, or floated
@@ -206,12 +222,14 @@ class MainWindow(QMainWindow):
             "Activity": ("Activity", "activity"),
             "Settings": ("Settings", "settings"),
             "Source File": ("Source File", "source"),
+            "Project Overview": ("Project Overview", "folder"),
             "Help": ("Help", "help"),
         }
+        primary_views.update({title: (title, icon) for title, icon, _ in session_tools})
         views = {self.tabs.tabText(i): self.tabs.widget(i) for i in range(self.tabs.count())}
         primary = [(label, views[page], icon) for page, (label, icon) in primary_views.items()]
         self.workspace_sidebar = WorkspaceSidebar(self)
-        self.shell = DesktopShell(self.tabs, primary, self.home_view, session_tools, self.workspace_sidebar)
+        self.shell = DesktopShell(self.tabs, primary, self.home_view, self.workspace_sidebar)
         self.setCentralWidget(self.shell)
         self._tool_windows: dict[QWidget, ToolWindow] = {
             self.settings_view: ToolWindow(self, self.settings_view, self.settings_view.content, "Settings"),
@@ -221,14 +239,21 @@ class MainWindow(QMainWindow):
         self.shell.pageOpening.connect(self._restore_integrated_tool)
         self.shell.notification_menu.aboutToShow.connect(self._populate_notifications)
         self.shell.documentChanged.connect(self._update_workspace_breadcrumb)
+        self.shell.workspaceEmptied.connect(self.show_project_overview)
+        self.shell.documentChanged.connect(self._update_export_report_action)
+        self.sast_view.resultsChanged.connect(self._update_export_report_action)
         for label, page in (
             ("Source Scan", self.project_view),
             ("APK Analysis", self.sast_view),
-            ("Compare", self.compare_view),
         ):
             self._scan_menu.addAction(label, lambda _checked=False, page=page: self.shell.open_page(page))
+        self._scan_menu.addAction("Compare", self.open_comparison)
         run = self._scan_menu.addAction("Run Active Analysis", self._run_top_analysis)
         run.setShortcut("F5")
+        workflow = self._scan_menu.addMenu("Workflow")
+        workflow.addAction("APK Assessment", lambda: self.shell.open_page(self.workflow_view))
+        recent_runs = workflow.addMenu("Recent Runs")
+        recent_runs.aboutToShow.connect(lambda: self._populate_workflow_runs(recent_runs))
         self._window_menu.addAction("Welcome", lambda: self.shell.open_page(self.home_view))
         close_document = self._window_menu.addAction("Close Active Tab", self.shell.close_current)
         close_document.setShortcut("Ctrl+W")
@@ -237,12 +262,12 @@ class MainWindow(QMainWindow):
                 label, lambda _checked=False, page=page: self.shell.open_page(page)
             )
         self.advanced_menu.addSeparator()
-        for label, _, _ in session_tools:
+        for label, page in self.session_pages.items():
             self.advanced_menu.addAction(
-                label, lambda _checked=False, name=label: self.shell.session_tools.open_tool(name)
+                label, lambda _checked=False, page=page: self.shell.open_page(page)
             )
-        for kind, field in (("Source Scan", self.project_view.path), ("APK Analysis", self.sast_view.path)):
-            field.textChanged.connect(lambda value, kind=kind: self._show_target(kind, value))
+        for field in (self.project_view.path, self.sast_view.path):
+            field.textChanged.connect(self.workspace_sidebar.refresh)
 
         def update_chrome(home: bool) -> None:
             if home:
@@ -250,16 +275,27 @@ class MainWindow(QMainWindow):
             for action in self.menuBar().actions():
                 action.setVisible(not home)
             self.top_workspace_controls.setVisible(not home)
-            self.welcome_caption.setVisible(home)
             self.statusBar().setVisible(not home)
             self.setWindowTitle("Welcome to MobiQube" if home else f"MobiQube  {get_version()}")
 
         self.shell.welcomeModeChanged.connect(update_chrome)
         update_chrome(self.shell.welcome_mode)
 
+    def _update_export_report_action(self) -> None:
+        self.export_report_action.setEnabled(
+            self.shell.editor.currentWidget() is self.tabs
+            and self.tabs.currentWidget() is self.sast_view
+            and not self.sast_view.showing_applications
+            and self.sast_view.loaded_report is not None
+        )
+
     def _top_analysis_button(self) -> QPushButton | None:
         shell = getattr(self, "shell", None)
         if shell is None or shell.editor.currentWidget() is not self.tabs:
+            return None
+        if self.tabs.currentWidget() is self.sast_view and (
+            self.sast_view.showing_applications or self.sast_view.overview_controls.isHidden()
+        ):
             return None
         return {
             self.project_view: self.project_view.scan,
@@ -274,7 +310,12 @@ class MainWindow(QMainWindow):
 
     def _focus_top_search(self) -> None:
         page = self.tabs.currentWidget()
+        if self.shell.editor.currentWidget() is self.tabs and page is self.project_view:
+            self.project_view.focus_report_search()
+            return
         if self.shell.editor.currentWidget() is self.tabs and page is self.sast_view:
+            if self.sast_view.focus_report_search():
+                return
             self.shell.select_category("APK Analysis")
             self.workspace_sidebar.tree.setFocus()
             return
@@ -287,33 +328,40 @@ class MainWindow(QMainWindow):
             field.setFocus()
             field.selectAll()
 
-    def _show_target(self, kind: str, value: str) -> None:
-        path = value.strip()
-        placeholder = "Source folder" if kind == "Source Scan" else "APK file"
-        name = (Path(path).name or path) if path else placeholder
-        self.shell.set_target(kind, name, path)
-        self.workspace_sidebar.refresh()
+    @staticmethod
+    def source_preview(root: str, filename: str, line: int | None = None,
+                       *, scan_time: float | None = None) -> tuple[Path, str, bool]:
+        path = Path(filename).resolve(strict=True)
+        if not root or not path.is_relative_to(Path(root).resolve()) or not path.is_file():
+            raise ValueError("Select a file inside the opened source folder.")
+        limit = 256 * 1024
+        with path.open("rb") as source:
+            if scan_time is not None and path.stat().st_mtime > scan_time:
+                raise ValueError("The current source file was modified after the scan.")
+            content = source.read(limit + 1)
+        if b"\x00" in content:
+            raise ValueError("This preview supports UTF-8 text files.")
+        truncated = len(content) > limit
+        text = content[:limit].decode("utf-8-sig", errors="replace" if truncated else "strict")
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        if line is not None:
+            last_line = text.count("\n") if truncated else text.count("\n") + 1
+            if not 1 <= line <= last_line:
+                raise ValueError("The reported line is unavailable in the current source preview.")
+        return path, text, truncated
 
-    def show_source_file(self, root: str, filename: str) -> None:
-        if not root:
-            return
+    def show_source_file(self, root: str, filename: str, line: int | None = None,
+                         *, scan_time: float | None = None) -> None:
         try:
-            path = Path(filename).resolve(strict=True)
-            if not path.is_relative_to(Path(root)) or not path.is_file():
-                raise ValueError("Select a file inside the opened source folder.")
-            limit = 256 * 1024
-            with path.open("rb") as source:
-                content = source.read(limit + 1)
-            if b"\x00" in content:
-                raise ValueError("This preview supports UTF-8 text files.")
-            text = content[:limit].decode("utf-8-sig", errors="strict" if len(content) <= limit else "replace")
-            if len(content) > limit:
-                text += "\n\n[Preview limited to 256 KiB]"
+            path, text, truncated = self.source_preview(root, filename, line, scan_time=scan_time)
+            relative = path.relative_to(Path(root).resolve())
         except (OSError, RuntimeError, ValueError) as exc:
             self.status(f"Cannot preview file: {exc}", 5000)
             return
-        self.source_file.setPlainText(f"{path}\n\n{text}")
+        self.source_file.show_file(relative, path, text, truncated=truncated)
         self.shell.open_page(self.source_file)
+        if line is not None:
+            self.source_file.go_to_line(line)
 
     def engine(self, name: str):
         if name not in self._engines:
@@ -405,48 +453,14 @@ class MainWindow(QMainWindow):
         self.settings_view.sync_theme(mode)
         self.status(f"Theme: {mode} ({resolved})", 4000)
 
-    def import_scan_findings(self, scan_hash: str) -> None:
-        """Collect a completed SAST scan into the open project (isolated).
-
-        The global ``findings`` engine is no longer the GUI source of truth;
-        each project keeps its own scans and findings.
-        """
-        project = self.current_project
-        if project is None:
-            return
-        target = self._target_for({"apk"}, self.sast_view.path.text().strip())
-        if target is None:
-            return
-        project_id, target_id = project.id, target.id
-
-        def work() -> int:
-            report_path = self.config.reports_dir / f"{scan_hash}.json"
-            if not report_path.is_file():
-                return 0
-            report = json.loads(report_path.read_text(encoding="utf-8"))
-            return self._record_sast_scan(project_id, target_id, report, scan_hash)
-
-        self.submit(
-            work,
-            on_result=lambda _: self._refresh_project_views(),
-            on_error=lambda e: self.status(f"Could not store SAST findings: {e}", 8000),
-            quiet=True,
-        )
-
     def _record_sast_scan(
-        self, project_id: str, target_id: str, report: dict[str, Any], scan_hash: str = ""
-    ) -> int:
-        """Persist one SAST report and its appsec findings in a project."""
+        self, project_id: str, target_id: str, report: dict[str, Any], scan_hash: str = "",
+        *, started_at: str = "",
+    ) -> ScanRecord:
+        """Persist the report used by APK history and the derived registry."""
         scan_hash = scan_hash or str(report.get("hash") or "")
-        current = self.project_store.get(project_id)
-        if current is not None and scan_hash:
-            already = any(
-                str(scan.summary.get("scan_hash") or "") == scan_hash
-                for scan in current.scans
-            )
-            if already:
-                return 0
-        appsec = report.get("appsec") or {}
+        complete = complete_report("sast", report)
+        appsec = report["appsec"] if complete else {}
         summary = {
             "scan_hash": scan_hash,
             "security_score": appsec.get("security_score"),
@@ -454,130 +468,83 @@ class MainWindow(QMainWindow):
             "warning": len(appsec.get("warning") or []),
             "info": len(appsec.get("info") or []),
             "file": report.get("file_name") or "",
+            "package_name": report.get("package_name") or "",
         }
         scan = self.project_store.add_scan(
             project_id,
             target_id=target_id,
             engine="sast",
             action="scan",
+            status="success" if complete else "incomplete",
             summary=summary,
             raw=report,
             tool_version=str(report.get("app_version") or ""),
+            started_at=started_at,
+            supersede_findings=False,
         )
-        findings: list[Finding] = []
-        for severity in ("high", "warning", "info"):
-            for entry in appsec.get(severity) or []:
-                if not isinstance(entry, dict):
-                    continue
-                title = str(entry.get("title") or entry.get("name") or severity)
-                rule = str(entry.get("rule_id") or entry.get("rule") or title)
-                rule = rule.upper().replace(" ", "_")[:64]
-                path = str(entry.get("file") or entry.get("path") or "")
-                raw_line = entry.get("line")
-                line = int(raw_line) if isinstance(raw_line, (int, float)) else None
-                findings.append(Finding(
-                    id=finding_fingerprint(
-                        target_id, rule, path, line, f"{title}|{severity}"
-                    ),
-                    scan_id=scan.id,
-                    target_id=target_id,
-                    rule_id=rule,
-                    title=title,
-                    severity=severity,
-                    source="sast",
-                    path=path,
-                    line=line,
-                    message=str(entry.get("description") or ""),
-                    remediation=str(entry.get("remediation") or ""),
-                    owasp=entry.get("owasp") if isinstance(entry.get("owasp"), dict) else {},
-                ))
-        self.project_store.add_findings(project_id, findings)
         self.project_store.add_activity(
             project_id,
             "SAST scan stored",
-            details=f"{len(findings)} finding(s)",
-            status="success",
+            details=scan.id,
+            status="success" if complete else "warning",
         )
-        return len(findings)
+        return scan
 
     def record_source_scan(
-        self, report: dict[str, Any], submitted_target: str = ""
-    ) -> None:
-        """Persist a local source-scan report and its findings in the project."""
-        project = self.current_project
-        if project is None:
-            return
+        self, report: dict[str, Any], submitted_target: str = "",
+        *, project_id: str | None = None, target_id: str | None = None, started_at: str = "",
+    ) -> ScanRecord | None:
+        """Persist the report used by Source Scan history and the derived registry."""
         path = submitted_target or self.project_view.path.text().strip()
-        target = self._target_for({"source", "vcs"}, path)
+        project = self.project_store.get(project_id) if project_id else self.current_project
+        if project is None:
+            return None
+        target = next((
+            target for target in project.targets
+            if target.kind in {"source", "vcs"} and (target_id is None or target.id == target_id)
+            and self._resolved(target.path) == self._resolved(path)
+        ), None)
         if target is None:
-            return
+            return None
+        scan = None
+        complete = complete_report("project", report)
         try:
             scan = self.project_store.add_scan(
                 project.id,
                 target_id=target.id,
                 engine="project",
                 action="scan",
+                status="success" if complete else "incomplete",
                 summary=dict(report.get("summary") or {}),
                 raw=report,
                 tool_version=str(report.get("tool_version") or ""),
+                started_at=started_at,
+                supersede_findings=False,
             )
-            findings = self._findings_from_source_report(report, target.id, scan.id)
-            self.project_store.add_findings(project.id, findings)
             self.project_store.add_activity(
                 project.id,
                 "Source scan stored",
-                details=f"{len(findings)} finding(s)",
-                status="success",
+                details=scan.id,
+                status="success" if complete else "warning",
             )
         except Exception as exc:
-            self.status(f"Could not store source findings: {exc}", 8000)
-            return
+            self.status(f"Could not store source report: {exc}", 8000)
         self._refresh_project_views()
-
-    @staticmethod
-    def _findings_from_source_report(
-        report: dict[str, Any], target_id: str, scan_id: str
-    ) -> list[Finding]:
-        severity_by_status = {"potential": "warning", "review": "info"}
-        findings: list[Finding] = []
-        for entry in report.get("findings") or []:
-            if not isinstance(entry, dict):
-                continue
-            rule = str(entry.get("rule_id") or "SOURCE")
-            path = str(entry.get("path") or "")
-            raw_line = entry.get("line")
-            line = int(raw_line) if isinstance(raw_line, (int, float)) else None
-            signal = str(entry.get("finding_id") or "")
-            findings.append(Finding(
-                id=finding_fingerprint(target_id, rule, path, line, signal),
-                scan_id=scan_id,
-                target_id=target_id,
-                rule_id=rule,
-                title=rule,
-                severity=severity_by_status.get(str(entry.get("status")), "info"),
-                source="source",
-                path=path,
-                line=line,
-                message=str(entry.get("message") or ""),
-                remediation=str(entry.get("remediation") or ""),
-            ))
-        return findings
+        return scan
 
     # -- chrome ----------------------------------------------------------
 
     def _build_menu(self) -> None:
         mbar = WindowMenuBar(self)
         mbar.setObjectName("workspaceMenuBar")
+        mbar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
         self.setMenuBar(mbar)
         identity = QWidget()
         identity_layout = QHBoxLayout(identity)
-        identity_layout.setContentsMargins(6, 0, 4, 0)
-        identity_layout.setSpacing(8)
+        identity_layout.setContentsMargins(8, 0, 16, 0)
         brand = QLabel()
-        brand.setPixmap(line_icon("cube", "#4bc6b6").pixmap(22, 22))
-        identity_layout.addWidget(brand)
-        self.welcome_caption = QLabel("Welcome to MobiQube")
-        identity_layout.addWidget(self.welcome_caption)
+        brand.setPixmap(self.windowIcon().pixmap(24, 24))
+        identity_layout.addWidget(brand, alignment=Qt.AlignmentFlag.AlignVCenter)
         identity.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         mbar.setCornerWidget(identity, Qt.Corner.TopLeftCorner)
         right = QWidget()
@@ -600,6 +567,9 @@ class MainWindow(QMainWindow):
         report = QAction("Open &Report…", self)
         report.triggered.connect(self.open_local_report)
         m_file.addAction(report)
+        self.export_report_action = m_file.addAction("Export Report…")
+        self.export_report_action.setEnabled(False)
+        self.export_report_action.triggered.connect(lambda: self.sast_view.export_report())
         act_ws = QAction("Open &Workspace Folder", self)
         act_ws.triggered.connect(self._open_workspace)
         m_file.addAction(act_ws)
@@ -670,6 +640,25 @@ class MainWindow(QMainWindow):
         settings.clicked.connect(lambda: self._show_workspace_tool(self.settings_view))
         row.addWidget(settings)
         return controls
+
+    def _populate_workflow_runs(self, menu: QMenu) -> None:
+        menu.clear()
+        count = 0
+        for entry in reversed(self.activity.entries):
+            params = entry.get("params")
+            run_id = entry.get("id")
+            if (not str(entry.get("label", "")).startswith("One-Step:") or not isinstance(run_id, int)
+                    or not isinstance(params, dict) or not params.get("app")):
+                continue
+            state = str(entry.get("status", "")).capitalize()
+            name = Path(params["app"]).name
+            menu.addAction(f"#{run_id} {name} — {state}",
+                           lambda _checked=False, run_id=run_id: self.open_activity_entry(run_id))
+            count += 1
+            if count == 6:
+                break
+        if count == 0:
+            menu.addAction("No recent runs").setEnabled(False)
 
     def _populate_notifications(self) -> None:
         menu = self.shell.notification_menu
@@ -902,6 +891,12 @@ class MainWindow(QMainWindow):
             self.activity_view.refresh()
         if hasattr(self, "home_view"):
             self.home_view.refresh_recents()
+        if hasattr(self, "sast_view"):
+            self.sast_view.refresh_targets()
+        if hasattr(self, "project_view"):
+            self.project_view.refresh_context()
+        if hasattr(self, "project_overview"):
+            self.project_overview.refresh()
 
     def _target_for(self, kinds: set[str], path: str) -> Target | None:
         """Find a target of the open project matching ``path`` and one of ``kinds``."""
@@ -960,29 +955,52 @@ class MainWindow(QMainWindow):
         if project is None:
             QMessageBox.information(self, "Open Project", "This project could not be found.")
             return
+        same_project = self.current_project is not None and self.current_project.id == project.id
         self.current_project = project
-        source = next(
-            (target for target in project.targets if target.kind in {"source", "vcs"}),
-            None,
-        )
-        apk = next((target for target in project.targets if target.kind == "apk"), None)
-        if source is not None:
-            self.project_view.path.setText(source.path)
-        else:
-            self.project_view.path.setText("")
-        if apk is not None:
-            self.sast_view.path.setText(apk.path)
-        else:
-            self.sast_view.path.setText("")
+        if not same_project:
+            source = next((target.path for target in project.targets if target.kind in {"source", "vcs"}), "")
+            self.project_view.path.setText(source)
+            self.workspace_sidebar.reset_apk_tree()
+            self.sast_view.path.clear()
+            self.sast_view.show_applications()
         self.project_store.add_activity(project.id, "Project opened")
         self._refresh_project_views()
         self.status(f"Opened project: {project.name}", 5000)
-        if apk is not None:
-            self.shell.open_page(self.sast_view)
-        elif source is not None:
-            self.shell.open_page(self.project_view)
+        self.shell.open_project_workspace(self.project_overview)
+
+    def show_project_overview(self) -> None:
+        if self.current_project is not None:
+            self.project_overview.refresh()
+            self.shell.open_page(self.project_overview)
+
+    def add_explorer_target(self, kind: str, *, select: bool = False) -> None:
+        project = self.current_project
+        if project is None:
+            return
+        if kind == "source":
+            current = self.project_view.path.text() if select else ""
+            title = "Change Source Folder" if current else "Add Source Folder"
+            path = QFileDialog.getExistingDirectory(self, title, current)
+            kinds = {"source", "vcs"}
+            field = self.project_view.path
         else:
-            self.shell.open_page(self.home_view)
+            path, _ = QFileDialog.getOpenFileName(self, "Add APK", "", "Android packages (*.apk)")
+            kinds = {"apk"}
+            field = self.sast_view.path
+        if not path:
+            return
+        path = self._resolved(path)
+        if any(target.kind in kinds and self._resolved(target.path) == path for target in project.targets):
+            if select:
+                field.setText(path)
+            self.status("This target is already in the project.", 5000)
+            return
+        self.project_store.add_target(project.id, kind=kind, path=path)
+        self.current_project = self.project_store.get(project.id) or project
+        if select or (kind == "source" and not field.text()):
+            field.setText(path)
+        self._refresh_project_views()
+        self.workspace_sidebar.refresh()
 
     def promote_project(self, project_id: str) -> None:
         try:
@@ -1240,8 +1258,7 @@ class MainWindow(QMainWindow):
         self._settings.setValue("last_app_dir", str(Path(path).parent))
         self._remember_target(path)
         self._link_target("apk", path)
-        self.sast_view.path.setText(path)
-        self.shell.open_page(self.sast_view)
+        self.workspace_sidebar.open_apk_package(path)
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt override
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
@@ -1311,6 +1328,7 @@ class MainWindow(QMainWindow):
     def _apply_connection(self, info: dict) -> None:
         self.conn_sast.setText("SAST: ready" if info.get("sast") else "SAST: unavailable")
         self.conn_dev.setText(f"Devices: {info.get('devices', 0)}")
+        self.sast_view.set_engine_available(bool(info.get("sast")))
         self.emulator_view.show_devices(info.get("device_rows", ()), info.get("device_error"))
         self.workspace_sidebar.refresh()
 
@@ -1338,6 +1356,9 @@ class MainWindow(QMainWindow):
         open_apk_view = _button("Open APK Analysis", primary=True)
         open_apk_view.clicked.connect(lambda: self.shell.open_page(self.sast_view))
         section.addWidget(open_apk_view, alignment=Qt.AlignmentFlag.AlignLeft)
+        run = _button("Run One-Step Assessment")
+        run.clicked.connect(lambda: self.sast_view.run_analysis(assessment=True))
+        section.addWidget(run, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(group)
         layout.addStretch()
         return page

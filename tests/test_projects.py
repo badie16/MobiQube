@@ -156,6 +156,25 @@ def test_add_findings_upserts_by_id(tmp_path):
     assert len(store.list_findings(project.id)) == 1
 
 
+def test_reimport_preserves_other_scan_provenance(tmp_path):
+    store = ProjectStore(_workspace(tmp_path))
+    target = Target(id="", kind="source", path=str(_source(tmp_path)))
+    project = store.create("P", [target])
+    target_id = project.targets[0].id
+    earlier = _finding("scan-001", target_id)
+    latest = _finding("scan-002", target_id)
+    latest.validation_status = "potential"
+    earlier.validation_status = "review"
+    assert earlier.id == latest.id
+    store.add_findings(project.id, [latest])
+    imported, = store.add_findings(project.id, [earlier], replace=False)
+    assert imported.scan_id == earlier.scan_id and imported.id != latest.id
+    assert store.add_findings(project.id, [earlier], replace=False) == []
+    assert {item.scan_id: item.validation_status for item in store.list_findings(project.id)} == {
+        "scan-001": "review", "scan-002": "potential",
+    }
+
+
 def test_activity_trail(tmp_path):
     store = ProjectStore(_workspace(tmp_path))
     project = store.create("P")

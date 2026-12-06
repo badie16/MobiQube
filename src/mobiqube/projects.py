@@ -51,7 +51,7 @@ __all__ = [
 SCHEMA_VERSION = 1
 
 TARGET_KINDS = frozenset({"apk", "source", "vcs"})
-SCAN_STATUSES = frozenset({"success", "failed", "partial"})
+SCAN_STATUSES = frozenset({"success", "failed", "partial", "cancelled", "incomplete"})
 FINDING_STATES = frozenset({"active", "superseded", "fixed"})
 
 
@@ -133,6 +133,17 @@ class ScanRecord:
     report_file: str = ""
     tool_version: str = ""
     created_at: str = field(default_factory=_utcnow)
+    started_at: str = ""
+
+    def order_time(self) -> datetime:
+        """Order new runs by submission, falling back to stored dates for legacy scans."""
+        for timestamp in (self.started_at, self.created_at):
+            try:
+                moment = datetime.fromisoformat(timestamp)
+            except ValueError:
+                continue
+            return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+        return datetime.min.replace(tzinfo=UTC)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -145,11 +156,12 @@ class ScanRecord:
             target_id=str(data.get("target_id") or ""),
             engine=str(data.get("engine") or ""),
             action=str(data.get("action") or ""),
-            status=status if status in SCAN_STATUSES else "success",
+            status=status if status in SCAN_STATUSES else "partial",
             summary=dict(data.get("summary") or {}),
             report_file=str(data.get("report_file") or ""),
             tool_version=str(data.get("tool_version") or ""),
             created_at=str(data.get("created_at") or _utcnow()),
+            started_at=str(data.get("started_at") or ""),
         )
 
 
@@ -172,6 +184,7 @@ class Finding:
     remediation: str = ""
     owasp: dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=_utcnow)
+    validation_status: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -186,7 +199,7 @@ class Finding:
             target_id=str(data.get("target_id") or ""),
             rule_id=str(data.get("rule_id") or "UNKNOWN"),
             title=str(data.get("title") or ""),
-            severity=str(data.get("severity") or "info"),
+            severity=str(data.get("severity", "info") or ""),
             source=str(data.get("source") or ""),
             confidence=str(data.get("confidence") or "medium"),
             path=str(data.get("path") or ""),
@@ -196,6 +209,7 @@ class Finding:
             remediation=str(data.get("remediation") or ""),
             owasp=dict(data.get("owasp") or {}),
             created_at=str(data.get("created_at") or _utcnow()),
+            validation_status=str(data.get("validation_status") or ""),
         )
 
 
@@ -494,13 +508,10 @@ class ProjectStore:
         summary: dict[str, Any] | None = None,
         raw: dict[str, Any] | None = None,
         tool_version: str = "",
+        started_at: str = "",
+        supersede_findings: bool = True,
     ) -> ScanRecord:
-        """Record a scan, cache its raw report and supersede older findings.
-
-        Returns the created :class:`ScanRecord`. Any previously ``active``
-        finding for the same target is marked ``superseded`` so a re-scan does
-        not duplicate results.
-        """
+        """Save an immutable report snapshot and optionally update the legacy stored findings."""
         with self._lock:
             directory = self._locate(project_id)
             project = self._read_index(directory)
@@ -517,22 +528,27 @@ class ProjectStore:
                 target_id=target_id,
                 engine=engine,
                 action=action,
-                status=status if status in SCAN_STATUSES else "success",
+                status=status if status in SCAN_STATUSES else "partial",
                 summary=dict(summary or {}),
                 report_file=report_rel,
                 tool_version=tool_version,
+                started_at=started_at,
             )
+            if supersede_findings and record.status == "success":
+                self._supersede_findings(directory, project, record)
             project.scans.append(record)
-            self._supersede_findings(directory, project, target_id)
             project.updated_at = _utcnow()
             self._write_index(directory, project)
             return record
 
-    def _supersede_findings(self, directory: Path, project: Project, target_id: str) -> None:
+    def _supersede_findings(self, directory: Path, project: Project, scan: ScanRecord) -> None:
         findings = self._read_findings(directory, project)
+        previous = {record.id for record in project.scans if record.target_id == scan.target_id
+                    and record.engine == scan.engine and record.order_time() <= scan.order_time()}
         changed = False
         for finding in findings:
-            if finding.target_id == target_id and finding.state == "active":
+            if (finding.target_id == scan.target_id and finding.scan_id in previous
+                    and finding.source != "manual" and finding.state == "active"):
                 finding.state = "superseded"
                 changed = True
         if changed:
@@ -540,7 +556,9 @@ class ProjectStore:
 
     # -- findings --------------------------------------------------------
 
-    def add_findings(self, project_id: str, findings: list[Finding]) -> list[Finding]:
+    def add_findings(
+        self, project_id: str, findings: list[Finding], *, replace: bool = True,
+    ) -> list[Finding]:
         """Upsert findings by id; returns the findings actually inserted."""
         with self._lock:
             directory = self._locate(project_id)
@@ -552,12 +570,24 @@ class ProjectStore:
                 if finding.state not in FINDING_STATES:
                     finding.state = "active"
                 position = index_by_id.get(finding.id)
+                if (not replace and position is not None
+                        and existing[position].scan_id != finding.scan_id):
+                    # The same base fingerprint from another scan has independent provenance.
+                    finding = Finding.from_dict(dict(finding.to_dict(), id=finding_fingerprint(
+                        finding.id, finding.scan_id, finding.path, finding.line,
+                    )))
+                    position = index_by_id.get(finding.id)
                 if position is None:
                     existing.append(finding)
                     index_by_id[finding.id] = len(existing) - 1
                     added.append(finding)
-                else:
+                elif replace:
                     existing[position] = finding
+                elif existing[position].scan_id == finding.scan_id:
+                    current = existing[position]
+                    if not current.validation_status:
+                        current.validation_status = finding.validation_status
+                    current.owasp = current.owasp or finding.owasp
             self._write_findings(directory, project, existing)
             project.updated_at = _utcnow()
             self._write_index(directory, project)
@@ -576,17 +606,26 @@ class ProjectStore:
 
     def delete_finding(self, project_id: str, finding_id: str) -> bool:
         """Remove one finding from a project; returns False when it is absent."""
+        return bool(self.delete_findings(project_id, {finding_id}))
+
+    def delete_findings(
+        self, project_id: str, finding_ids: set[str], *, manual_only: bool = False,
+    ) -> int:
+        """Remove registry entries in one write, leaving saved scans intact."""
         with self._lock:
             directory = self._locate(project_id)
             project = self._read_index(directory)
             findings = self._read_findings(directory, project)
-            remaining = [finding for finding in findings if finding.id != finding_id]
+            remaining = [
+                finding for finding in findings
+                if finding.id not in finding_ids or (manual_only and finding.source != "manual")
+            ]
             if len(remaining) == len(findings):
-                return False
+                return 0
             self._write_findings(directory, project, remaining)
             project.updated_at = _utcnow()
             self._write_index(directory, project)
-            return True
+            return len(findings) - len(remaining)
 
     # -- activity --------------------------------------------------------
 
@@ -705,32 +744,39 @@ class ProjectStore:
 
     def summary(self, project_id: str) -> dict[str, Any]:
         """Aggregate counts for the Home dashboard."""
+        from .finding_records import aggregate_findings, saved_reports
+
         with self._lock:
             directory = self._locate(project_id)
             project = self._read_index(directory)
+            stored = self._read_findings(directory, project)
+        directory = directory.resolve()
+        reports = saved_reports(project, directory)
+        if reports:
+            findings = aggregate_findings(directory, reports, stored)
+        else:
             findings = [
-                finding
-                for finding in self._read_findings(directory, project)
-                if finding.state == "active"
+                finding for finding in stored
+                if finding.state == "active" or finding.source == "manual"
             ]
-            severity: dict[str, int] = {}
-            for finding in findings:
-                severity[finding.severity] = severity.get(finding.severity, 0) + 1
-            return {
-                "id": project.id,
-                "name": project.name,
-                "description": project.description,
-                "targets": [
-                    {"kind": target.kind, "label": target.label, "path": target.path}
-                    for target in project.targets
-                ],
-                "scans": len(project.scans),
-                "findings": len(findings),
-                "severity": severity,
-                "reports": len(project.reports),
-                "created_at": project.created_at,
-                "updated_at": project.updated_at,
-            }
+        severity: dict[str, int] = {}
+        for finding in findings:
+            severity[finding.severity] = severity.get(finding.severity, 0) + 1
+        return {
+            "id": project.id,
+            "name": project.name,
+            "description": project.description,
+            "targets": [
+                {"kind": target.kind, "label": target.label, "path": target.path}
+                for target in project.targets
+            ],
+            "scans": len(project.scans),
+            "findings": len(findings),
+            "severity": severity,
+            "reports": len(project.reports),
+            "created_at": project.created_at,
+            "updated_at": project.updated_at,
+        }
 
     # -- legacy migration ------------------------------------------------
 

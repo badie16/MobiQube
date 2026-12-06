@@ -234,6 +234,14 @@ Au démarrage (si workspace/projects/ absent) :
 
 ---
 
+### 4.4 Registre des findings dérivé des rapports
+
+Le registre lit le dernier rapport réussi et exploitable pour chaque couple cible et moteur. Un rapport réussi sans résultat remplace le précédent pour ce couple. Les historiques conservent les rapports d’origine. Les nouveaux scans enregistrent leur date de lancement pour départager les résultats reçus dans le désordre. Les anciens scans utilisent leur date d’enregistrement et, à date égale, l’ordre de l’index du projet.
+
+Les résultats automatiques déjà copiés dans `findings.json` restent sur disque. Le registre reconstruit ces résultats à partir du rapport sauvegardé quand la cible et le scan peuvent être vérifiés. Les anciennes entrées dont le rapport manque ou dont la provenance ne peut pas être vérifiée restent conservées et sont exclues de la vue courante. Si le dernier rapport est illisible ou incomplet, le registre utilise le rapport réussi et exploitable précédent du même couple, lorsqu’il existe.
+
+Les entrées manuelles restent visibles et leur suppression demande une confirmation, y compris lorsqu’un ancien scan les avait marquées comme remplacées. Les projets créés par l’import externe conservent leurs entrées importées et leur provenance.
+
 ## 5. Phases de migration (mise en œuvre)
 
 | Phase | Contenu | Fichiers principaux | Critère de validation |

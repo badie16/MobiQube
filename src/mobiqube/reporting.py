@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import html
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,11 @@ from .exceptions import EngineError
 FORMATS = ("json", "csv", "md", "html", "xlsx", "pdf")
 
 _COLUMNS = ("severity", "title", "source", "target", "description", "created")
+_REGISTRY_COLUMNS = _COLUMNS + (
+    "validation_status", "path", "line", "remediation", "owasp", "id", "scan_id", "target_id", "rule_id",
+)
 _SEV_HEX = {
+    "critical": "A51D2D",
     "high": "C0392B",
     "warning": "C07A00",
     "info": "0A64AD",
@@ -26,7 +31,14 @@ _SEV_HEX = {
     "hotspot": "C07A00",
     "note": "555555",
 }
-_SEV_ORDER = {"high": 0, "warning": 1, "hotspot": 2, "info": 3, "note": 4, "secure": 5}
+_SEV_ORDER = {"critical": -1, "high": 0, "warning": 1, "hotspot": 2, "info": 3, "note": 4, "secure": 5}
+
+
+def _field(entry: dict, column: str) -> str:
+    value = entry.get(column)
+    if value is None:
+        return ""
+    return json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
 
 
 def generate(
@@ -56,6 +68,25 @@ def generate(
     return out_path
 
 
+def generate_static_report(report: dict[str, Any], fmt: str, out_path: Path) -> Path:
+    """Render findings from one static analysis."""
+    target = str(report.get("file_name") or report.get("hash") or "")
+    appsec = report.get("appsec") or {}
+    findings = [
+        {
+            "severity": severity,
+            "title": entry.get("title") or entry.get("name") or severity,
+            "description": entry.get("description") or "",
+            "source": "sast",
+            "target": target,
+        }
+        for severity in ("high", "warning", "info")
+        for entry in appsec.get(severity) or []
+        if isinstance(entry, dict)
+    ]
+    return generate(findings, fmt, out_path, meta={"target": target})
+
+
 def _counts(findings: list[dict]) -> dict[str, int]:
     c: dict[str, int] = {}
     for f in findings:
@@ -70,9 +101,14 @@ def _json(findings, meta, out: Path) -> None:
 def _csv(findings, meta, out: Path) -> None:
     with out.open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
-        w.writerow(_COLUMNS)
+        columns = _REGISTRY_COLUMNS if meta.get("registry") else _COLUMNS
+        w.writerow(columns)
         for f in findings:
-            w.writerow([str(f.get(c, "")).replace("\n", " ") for c in _COLUMNS])
+            if meta.get("registry"):
+                cells = [_field(f, column) for column in columns]
+                w.writerow(["'" + cell if cell.lstrip().startswith(("=", "+", "-", "@")) else cell for cell in cells])
+            else:
+                w.writerow([str(f.get(c, "")).replace("\n", " ") for c in columns])
 
 
 def _md(findings, meta, out: Path) -> None:
@@ -85,7 +121,7 @@ def _md(findings, meta, out: Path) -> None:
         "",
     ]
     counts = _counts(findings)
-    for sev in ("high", "warning", "info", "secure", "hotspot", "note"):
+    for sev in _SEV_ORDER:
         if counts.get(sev):
             lines.append(f"- **{sev.upper()}**: {counts[sev]}")
     lines += ["", "## Findings", "", "| Severity | Title | Source | Target |", "|---|---|---|---|"]
@@ -101,6 +137,9 @@ def _md(findings, meta, out: Path) -> None:
         if f.get("description"):
             lines.append("")
             lines.append(str(f["description"]))
+        if meta.get("registry"):
+            lines.extend(f"- {key.replace('_', ' ').title()}: {_field(f, key)}"
+                         for key in ("created", *_REGISTRY_COLUMNS[len(_COLUMNS):]) if _field(f, key))
         lines.append("")
     out.write_text("\n".join(lines), encoding="utf-8")
 
@@ -113,15 +152,14 @@ def _html(findings, meta, out: Path) -> None:
     counts = _counts(findings)
     summary = " ".join(
         f'<span class="pill {s}">{s.upper()}: {counts[s]}</span>'
-        for s in ("high", "warning", "info", "secure", "hotspot", "note")
+        for s in _SEV_ORDER
         if counts.get(s)
     )
+    columns = _REGISTRY_COLUMNS if meta.get("registry") else _COLUMNS[:-1]
+    heads = "".join(f"<th>{column.replace('_', ' ').title()}</th>" for column in columns)
     rows = "\n".join(
-        f"<tr><td class='sev {html.escape(f.get('severity',''))}'>{html.escape(f.get('severity',''))}</td>"
-        f"<td>{html.escape(str(f.get('title','')))}</td>"
-        f"<td>{html.escape(str(f.get('source','')))}</td>"
-        f"<td>{html.escape(str(f.get('target','')))}</td>"
-        f"<td>{html.escape(str(f.get('description','')))}</td></tr>"
+        f"<tr><td class='sev {html.escape(_field(f, 'severity'))}'>{html.escape(_field(f, 'severity'))}</td>"
+        + "".join(f"<td>{html.escape(_field(f, column))}</td>" for column in columns[1:]) + "</tr>"
         for f in findings
     )
     css = "".join(f".sev.{k}{{color:#{v};font-weight:bold}}" for k, v in _SEV_HEX.items())
@@ -138,7 +176,7 @@ th{{background:#eef4fa}} .pill{{color:#fff;padding:2px 8px;border-radius:10px;ma
 <h1>Security Assessment Report</h1>
 <p>Generated: {html.escape(meta.get('generated',''))} &middot; Tool: mobiqube {html.escape(str(meta.get('tool_version','')))}</p>
 <p>{summary}</p>
-<table><tr><th>Severity</th><th>Title</th><th>Source</th><th>Target</th><th>Description</th></tr>
+<table><tr>{heads}</tr>
 {rows}
 </table></body></html>""",
         encoding="utf-8",
@@ -152,13 +190,20 @@ def _xlsx(findings, meta, out: Path) -> None:
     wb = Workbook()
     ws = wb.active
     ws.title = "Findings"
-    headers = [c.capitalize() for c in _COLUMNS]
+    columns = _REGISTRY_COLUMNS if meta.get("registry") else _COLUMNS
+    headers = [c.replace("_", " ").capitalize() for c in columns]
     ws.append(headers)
     for cell in ws[1]:
         cell.font = Font(bold=True)
         cell.fill = PatternFill("solid", fgColor="EEF4FA")
     for f in findings:
-        ws.append([str(f.get(c, "")) for c in _COLUMNS])
+        cells = [_field(f, column) for column in columns]
+        if meta.get("registry") and any(len(value) > 32767 for value in cells):
+            raise EngineError("report", "A finding exceeds Excel's cell size limit. Choose a text-based format.")
+        ws.append(cells)
+        if meta.get("registry"):
+            for cell in ws[ws.max_row]:
+                cell.data_type = "s"
         sev = f.get("severity", "info")
         ws.cell(row=ws.max_row, column=1).font = Font(
             bold=True, color=_SEV_HEX.get(sev, "000000")
@@ -178,6 +223,9 @@ def _pdf(findings, meta, out: Path) -> None:
     pdf = FPDF(orientation="L", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=True, margin=12)
     pdf.add_page()
+    if meta.get("registry"):
+        _pdf_registry(pdf, findings, meta, out)
+        return
     pdf.set_font("Helvetica", "B", 16)
     pdf.cell(0, 10, "Security Assessment Report", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", "", 9)
@@ -207,6 +255,32 @@ def _pdf(findings, meta, out: Path) -> None:
         for w, text in zip(widths, cells, strict=False):
             pdf.cell(w, 6, text, border=1)
         pdf.ln()
+    pdf.output(str(out))
+
+
+def _pdf_registry(pdf, findings, meta, out: Path) -> None:
+    windows = os.environ.get("SYSTEMROOT")
+    fonts = [Path(windows) / "Fonts" / "segoeui.ttf"] if windows else []
+    fonts += [Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+              Path("/System/Library/Fonts/Supplemental/Arial.ttf")]
+    font = next((candidate for candidate in fonts if candidate.is_file()), None)
+    family = "Helvetica"
+    if font:
+        family = "Registry"
+        pdf.add_font(family, fname=str(font))
+    pdf.set_font(family, size=16)
+    pdf.multi_cell(0, 8, "Findings Registry", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font(family, size=10)
+    project = str(meta.get("project") or "")
+    if project:
+        pdf.multi_cell(0, 6, project, new_x="LMARGIN", new_y="NEXT", wrapmode="CHAR")
+    for finding in findings:
+        pdf.ln(3)
+        for key in _REGISTRY_COLUMNS:
+            value = _field(finding, key)
+            if value:
+                pdf.multi_cell(0, 5, f"{key.replace('_', ' ').title()}: {value}",
+                               new_x="LMARGIN", new_y="NEXT", wrapmode="CHAR")
     pdf.output(str(out))
 
 

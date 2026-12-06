@@ -42,3 +42,22 @@ def test_static_assessment_end_to_end(tmp_path):
     # Steps ran in order.
     assert [s["step"] for s in res["steps"]] == [
         "scan", "report_loaded", "import_findings", "report"]
+
+
+def test_static_assessment_exports_only_the_current_scan(tmp_path, monkeypatch):
+    import json
+
+    engine = _engine(tmp_path)
+    original_eng = engine._eng
+    sast = original_eng("sast")
+    findings = original_eng("findings")
+    findings.add(title="Unrelated finding")
+    report = {"file_name": "sample.apk", "appsec": {"high": [{"title": "Current finding"}]}}
+    (engine.config.reports_dir / "sample.json").write_text(json.dumps(report), encoding="utf-8")
+    monkeypatch.setattr(sast, "scan", lambda _path: {"hash": "sample"})
+    monkeypatch.setattr(engine, "_eng", {"sast": sast, "findings": findings}.__getitem__)
+
+    result = engine.static_assessment("sample.apk", report_format="json")
+    exported = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+
+    assert [finding["title"] for finding in exported["findings"]] == ["Current finding"]

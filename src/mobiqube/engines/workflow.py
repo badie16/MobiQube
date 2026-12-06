@@ -8,10 +8,12 @@ GUI and the MCP server, an AI client can drive these end-to-end too.
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
 from ..config import Config
 from ..exceptions import EngineError
 from ..registry import get_engine, register
+from ..reporting import FORMATS, generate_static_report
 from .base import Engine, action
 
 
@@ -41,6 +43,9 @@ class WorkflowEngine(Engine):
         report -> import its findings into the findings store -> render a report
         in ``report_format`` (pdf, html, xlsx, csv, json, md).
         """
+        report_format = report_format.lower()
+        if report_format not in FORMATS:
+            raise EngineError("workflow", f"Unsupported report format: {report_format}")
         sast = self._eng("sast")
         findings = self._eng("findings")
         steps: list[dict[str, Any]] = []
@@ -58,8 +63,9 @@ class WorkflowEngine(Engine):
         imported = findings.import_scan(scan_hash)
         steps.append({"step": "import_findings", "imported": imported.get("imported", 0)})
 
-        rendered = findings.report(format=report_format)
-        steps.append({"step": "report", "path": rendered.get("report")})
+        destination = self.config.reports_dir / f"static-{uuid4().hex}.{report_format}"
+        rendered = generate_static_report(report, report_format, destination)
+        steps.append({"step": "report", "path": str(rendered)})
 
         return {
             "assessment": "static",
@@ -70,7 +76,7 @@ class WorkflowEngine(Engine):
             "warning": len(appsec.get("warning", []) or []),
             "info": len(appsec.get("info", []) or []),
             "findings_imported": imported.get("imported", 0),
-            "report": rendered.get("report"),
+            "report": str(rendered),
             "format": report_format,
             "steps": steps,
         }

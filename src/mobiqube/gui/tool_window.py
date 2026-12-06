@@ -4,7 +4,6 @@ from __future__ import annotations
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QSizeGrip, QVBoxLayout, QWidget
 
-from .icon import line_icon
 from .window_chrome import WindowButtons, WindowMenuBar
 
 
@@ -27,7 +26,7 @@ class ToolWindow(QDialog):
         caption = QHBoxLayout(identity)
         caption.setContentsMargins(6, 0, 4, 0)
         brand = QLabel()
-        brand.setPixmap(line_icon("cube", "#4bc6b6").pixmap(20, 20))
+        brand.setPixmap(self.windowIcon().pixmap(20, 20))
         caption.addWidget(brand)
         caption.addWidget(QLabel(title))
         identity.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
